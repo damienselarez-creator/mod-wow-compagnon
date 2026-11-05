@@ -29,7 +29,7 @@ enum ItemUsage { ITEM_USAGE_NONE, ITEM_USAGE_KEEP, ITEM_USAGE_QUEST, ITEM_USAGE_
 struct ItemTemplate
 {
     uint32 ItemId = 1, Class = ITEM_CLASS_TRADE_GOODS, Quality = 1;
-    uint32 StartQuest = 0, TotemCategory = 0, GemProperties = 0;
+    uint32 StartQuest = 0, TotemCategory = 0, GemProperties = 0, BagFamily = 0;
 };
 struct Item
 {
@@ -358,11 +358,17 @@ int main()
     assert(bulk[5].count == 20 && bulk[6].count == 21);
     assert(deposit.Execute() && !retryRequested);
     assert(bulk[6].count == 20 && withdrawals == 2);
-    material.count = 70;
-    bot.items = {&material};
+    std::vector<Item> projectStock(4);
+    bot.items.clear();
+    for (uint8 index = 0; index < 4; ++index)
+    {
+        projectStock[index].count = index == 3 ? 10 : 20;
+        projectStock[index].slot = 23 + index;
+        bot.items.push_back(&projectStock[index]);
+    }
     BankOperation protectBatch(1, 2, 3, true, 0, {{material.GetEntry(), 50}});
     auto donationsBefore = guild.donated;
     assert(protectBatch.Execute());
-    assert(material.count == 50 && guild.donated - donationsBefore == 20);
+    assert(bot.GetItemCount(material.GetEntry(), false) == 50 && guild.donated - donationsBefore == 20);
 
 }

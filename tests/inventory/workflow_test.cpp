@@ -341,5 +341,7 @@ int main()
     assert(!IsCompanionCraftingStock(&ai, &qualityItem));
     qualityItem.shareable = true; qualityItem.proto.Quality = 2; qualityItem.proto.Class = ITEM_CLASS_RECIPE;
     assert(IsCompanionCraftingStock(&ai, &qualityItem));
+    qualityItem.proto.Class = 1; qualityItem.proto.BagFamily = 1;
+    assert(IsCompanionCraftingStock(&ai, &qualityItem));
 
 }

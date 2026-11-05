@@ -2,6 +2,7 @@
 #include <map>
 #include <string>
 #include "CompanionConsumablePolicy.h"
+#include "CompanionInventoryPolicy.h"
 
 using uint8 = unsigned char;
 constexpr int ITEM_QUALITY_POOR = 0, ITEM_QUALITY_RARE = 3, ITEM_CLASS_WEAPON = 2;
@@ -111,13 +112,18 @@ int main()
     scores = {{1, 10}, {2, 11}};
     assert(CanSellCompanionItem(&ai, &old));
     scores[2] = 10;
-    assert(!CanSellCompanionItem(&ai, &old));
+    assert(CanSellCompanionItem(&ai, &old)); // Explicit policy: unused greens are sold.
     old.proto.Class = ITEM_CLASS_WEAPON;
     old.proto.SubClass = ITEM_SUBCLASS_WEAPON_MISC;
-    assert(!CanSellCompanionItem(&ai, &old));
+    old.protectedItem = true;
+    assert(!CanSellCompanionItem(&ai, &old)); // Profession tools remain protected.
+    old.protectedItem = false;
     old.proto.SubClass = 0;
     old.proto.InventoryType = 17;
-    assert(!CanSellCompanionItem(&ai, &old)); // Alternate weapon layout retained.
+    assert(CanSellCompanionItem(&ai, &old)); // Unneeded green alternate layouts are also sold.
+    ai.context.usage = ITEM_USAGE_EQUIP;
+    assert(!CanSellCompanionItem(&ai, &old));
+    ai.context.usage = ITEM_USAGE_NONE;
     ai.managed = false;
     assert(!CanSellCompanionItem(&ai, &old));
     assert(!CanSellCompanionItem(nullptr, &old));

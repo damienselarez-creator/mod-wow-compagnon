@@ -383,7 +383,7 @@ namespace
             keep = std::max(keep, uint32(1));
         bool profession = proto->Class == ITEM_CLASS_TRADE_GOODS || proto->Class == ITEM_CLASS_REAGENT ||
             proto->Class == ITEM_CLASS_RECIPE || proto->Class == ITEM_CLASS_GEM || EnhancementSpell(proto) ||
-            proto->TotemCategory;
+            proto->TotemCategory || proto->BagFamily;
         if (CompanionInventory::SellUncommon(proto->Quality, profession))
             return 0;
         bool eligible = profession || CompanionInventory::ShareRareOrEpic(proto->Quality) ||
@@ -724,7 +724,7 @@ bool IsCompanionCraftingStock(PlayerbotAI* ai, Item* item)
     auto const* proto = item->GetTemplate();
     if (proto->Class == ITEM_CLASS_TRADE_GOODS || proto->Class == ITEM_CLASS_REAGENT ||
         proto->Class == ITEM_CLASS_RECIPE || proto->Class == ITEM_CLASS_GEM || EnhancementSpell(proto) ||
-        proto->TotemCategory)
+        proto->TotemCategory || proto->BagFamily)
         return true;
     if (CompanionInventory::SellUncommon(proto->Quality, false))
         return false;
