@@ -1,4 +1,5 @@
 #include "CompanionFarmDialogue.h"
+#include "CompanionFarmObserver.h"
 #include "CompanionGoalStore.h"
 #include "CompanionFarmRegionPolicy.h"
 #include "CompanionFarmProjectPolicy.h"
@@ -218,6 +219,7 @@ struct PlayerbotAI
     Player bot, master;
     Group group;
     bool managed = true, companionErrands = true;
+    CompanionFarmObserverState farmObserver;
     Context context;
     std::vector<Item*> items;
     std::shared_ptr<CompanionFarmingState> runtime;
@@ -226,7 +228,7 @@ struct PlayerbotAI
     bool castAccepted = true;
     PlayerbotAI() { bot.ai = this; bot.group = master.group = &group; bot.guid.value = 2; bot.owner = &bot; }
     Player* GetBot() { return &bot; }
-    Player* GetMaster() { return &master; }
+    Player* GetMaster() { return farmObserver.active ? &bot : &master; }
     Context* GetAiObjectContext() { return &context; }
     auto const& GetInventoryItems() { return items; }
     void ChangeStrategy(char const*, int) { ++changed; }
@@ -235,7 +237,11 @@ struct PlayerbotAI
     void DoSpecificAction(char const*, auto, bool) { ++equips; }
     GameObject* GetGameObject(ObjectGuid) { return &bankObject; }
 };
-bool IsCompanionInventoryManaged(PlayerbotAI* ai) { return ai && ai->managed; }
+bool IsCompanionFarmObserver(PlayerbotAI* ai) { return ai && ai->farmObserver.active; }
+bool IsCompanionInventoryManaged(PlayerbotAI* ai)
+{
+    return ai && (ai->managed || IsCompanionFarmObserver(ai));
+}
 std::shared_ptr<CompanionFarmingState>& CompanionFarmRuntime(PlayerbotAI* ai) { return ai->runtime; }
 void CancelCompanionErrands(PlayerbotAI* ai) { ++ai->cancelled; }
 void RequestCompanionTraining(PlayerbotAI* ai) { ++ai->training; }
@@ -344,6 +350,36 @@ int main(int argc, char** argv)
     auto path = std::filesystem::absolute(argv[1]);
     std::filesystem::remove(path);
     assert(history.Load(path));
+    // Exercise the same assignment/update/bank code alone without saving the observation order.
+    PlayerbotAI observer;
+    observer.managed = false;
+    observer.bot.group = nullptr;
+    observer.farmObserver.active = true;
+    observer.farmObserver.assignment.revision = uint64(10) << 32;
+    auto observedOrder = GetCompanionFarmAssignment(&observer);
+    observedOrder.mode = Mode::Working;
+    observedOrder.status = "start_requested";
+    assert(SetCompanionFarmAssignment(&observer, observedOrder));
+    assert(!SetCompanionFarmAssignment(&observer, observedOrder));
+    assert(history.Books.empty() && !history.Dirty);
+    UpdateCompanionFarming(&observer, 1000);
+    auto firstRevision = GetCompanionFarmAssignment(&observer).revision;
+    assert(IsCompanionFarming(&observer) && observer.runtime && FarmOwner(&observer));
+    assert(GetCompanionFarmAssignment(&observer).status == "searching");
+    ObserveCompanionFarming(&observer, firstRevision, "harvest_confirmed", 7, 85);
+    assert(GetCompanionFarmAssignment(&observer).harvested == 7);
+    assert(history.Books.empty() && !history.Dirty);
+    assert(BankAccess(&observer, firstRevision));
+    observer.bot.canUseBank = false;
+    assert(!BankAccess(&observer, firstRevision));
+    observer.bot.canUseBank = true;
+    observer.farmObserver.assignment.revision = uint64(11) << 32;
+    assert(!BankAccess(&observer, firstRevision));
+    observer.farmObserver.active = false;
+    assert(!IsCompanionInventoryManaged(&observer) && !FarmOwner(&observer));
+    assert(GetCompanionFarmAssignment(&observer).mode == Mode::Follow);
+    assert(history.Books.empty());
+
     PlayerbotAI ai;
     Find(&ai.bot, true)->Apply(CompanionGoals::Domain::Gathering, CompanionGoals::Directive::Forbid, 900);
     auto order = GetCompanionFarmAssignment(&ai);

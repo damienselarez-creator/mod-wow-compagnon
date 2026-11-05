@@ -16,6 +16,7 @@
 #include "Item.h"
 #include "NewRpgInfo.h"
 #include "SelfbotCycle.h"
+#include "CompanionFarmObserver.h"
 #include "NewRpgStrategy.h"
 #include "PlayerbotAIBase.h"
 #include "PlayerbotAIConfig.h"
@@ -567,8 +568,8 @@ public:
 
     bool HasCheat(BotCheatMask mask)
     {
-        return ((uint32)mask & (uint32)cheatMask) != 0 ||
-               ((uint32)mask & (uint32)sPlayerbotAIConfig.botCheatMask) != 0;
+        return !farmObserver.active && (((uint32)mask & (uint32)cheatMask) != 0 ||
+               ((uint32)mask & (uint32)sPlayerbotAIConfig.botCheatMask) != 0);
     }
     BotCheatMask GetCheat() { return cheatMask; }
     void SetCheat(BotCheatMask mask) { cheatMask = mask; }
@@ -609,6 +610,7 @@ public:
     NewRpgStatistic rpgStatistic;
     std::unordered_set<uint32> lowPriorityQuest;
     SelfbotCycle selfbotCycle;
+    CompanionFarmObserverState farmObserver;
     std::shared_ptr<CompanionErrandState> companionErrands;
     time_t bgReleaseAttemptTime = 0;
     ForceRebuffState forceRebuff;

@@ -259,6 +259,11 @@ bool HandleSelfbotCycleCommand(ChatHandler* handler, char const* args)
     std::string hours;
     input >> command >> hours;
     PlayerbotAI* ai = GET_PLAYERBOT_AI(player);
+    if (IsCompanionFarmObserver(ai))
+    {
+        handler->SendSysMessage("[Farming] Test actif : .playerbots farm status | stop");
+        return true;
+    }
     if (command == "status" || command.empty())
     {
         SelfbotCycle state;

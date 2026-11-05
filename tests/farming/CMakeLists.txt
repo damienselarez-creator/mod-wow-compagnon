@@ -20,7 +20,7 @@ extract("        void RefreshPlan()" "        bool CanSkin(" "project_refresh.in
 extract("        bool BuyMaterials(Creature* vendor)" "        bool SelectBank()" "supply_buy.inc")
 extract("        bool EnsureTracking()" "        bool SelectVisible()" "tracking.inc")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../../src/gameplay/Bot/CompanionGuildBank.cpp" source)
-extract("            bool independent = ai &&" "            Guild* guild =" "bank_access.inc")
+extract("            bool observer = IsCompanionFarmObserver(ai);" "            Guild* guild =" "bank_access.inc")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../../src/gameplay/Bot/CompanionGoals.cpp" source)
 extract("CompanionFarm::Assignment GetCompanionFarmAssignment" "bool CompanionGoalAllowed" "assignment.inc")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../../src/narrative/events/pbc_event_dispatch.cpp" source)

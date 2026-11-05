@@ -53,6 +53,8 @@ namespace
     {
         if (!IsCompanionInventoryManaged(ai))
             return false;
+        if (IsCompanionFarmObserver(ai))
+            return true;
         Player* master = ai->GetMaster();
         Player* bot = ai->GetBot();
         return master->GetSession() && bot->GetSession() &&
@@ -782,11 +784,12 @@ namespace
                 if (loot.IsEmpty() || !loot.IsLootPossible(bot, false))
                     continue;
                 bool claimed = false;
-                for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-                    if (Player* member = ref->GetSource(); member && member != bot && member->IsInWorld() &&
-                        member->GetMap() == bot->GetMap())
-                        if (PlayerbotAI* other = GET_PLAYERBOT_AI(member))
-                            claimed = claimed || IsCompanionGatherLoot(other, object->GetGUID());
+                if (Group* group = bot->GetGroup())
+                    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                        if (Player* member = ref->GetSource(); member && member != bot && member->IsInWorld() &&
+                            member->GetMap() == bot->GetMap())
+                            if (PlayerbotAI* other = GET_PLAYERBOT_AI(member))
+                                claimed = claimed || IsCompanionGatherLoot(other, object->GetGUID());
                 if (claimed)
                     continue;
                 float candidate = bot->GetDistance(object);

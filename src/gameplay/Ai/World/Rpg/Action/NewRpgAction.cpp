@@ -23,6 +23,7 @@
 #include "PathGenerator.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "CompanionFarming.h"
 #include "PlayerbotTextMgr.h"
 #include "QuestDef.h"
 #include "Random.h"
@@ -233,6 +234,8 @@ bool StartRpgDoQuestAction::Execute(Event event)
 
 bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
 {
+    if (IsCompanionFarmObserver(botAI))
+        return ExecuteCompanionFarming(botAI);
     if (botAI->selfbotCycle.enabled && IsSelfBot(botAI->GetBot()))
         return ExecuteSelfbotCycle(botAI);
 

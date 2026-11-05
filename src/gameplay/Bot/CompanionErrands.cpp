@@ -995,8 +995,9 @@ CompanionTrainingSnapshot GetCompanionTrainingSnapshot(ObjectGuid guid)
 
 bool IsCompanionInventoryManaged(PlayerbotAI* ai)
 {
-    return ai && ai->GetBot() && ai->GetMaster() && ai->GetMaster() != ai->GetBot() &&
-        !IsSelfBot(ai->GetBot()) && IsRealPlayer(ai->GetMaster());
+    return IsCompanionFarmObserver(ai) ||
+        (ai && ai->GetBot() && ai->GetMaster() && ai->GetMaster() != ai->GetBot() &&
+            !IsSelfBot(ai->GetBot()) && IsRealPlayer(ai->GetMaster()));
 }
 
 bool CanSellCompanionItem(PlayerbotAI* ai, Item* item)

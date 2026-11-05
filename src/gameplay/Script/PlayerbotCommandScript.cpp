@@ -12,6 +12,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "ScriptMgr.h"
 #include "SelfbotCycle.h"
+#include "CompanionFarmObserver.h"
 
 using namespace Acore::ChatCommands;
 
@@ -36,6 +37,7 @@ public:
         static ChatCommandTable playerbotsCommandTable = {
             {"bot", HandlePlayerbotCommand, SEC_PLAYER, Console::No},
             {"cycle", HandleSelfbotCycleCommand, SEC_PLAYER, Console::No},
+            {"farm", HandleCompanionFarmObserverCommand, SEC_PLAYER, Console::No},
             {"gtask", HandleGuildTaskCommand, SEC_GAMEMASTER, Console::Yes},
             {"pmon", HandlePerfMonCommand, SEC_GAMEMASTER, Console::Yes},
             {"rndbot", HandleRandomPlayerbotCommand, SEC_GAMEMASTER, Console::Yes},

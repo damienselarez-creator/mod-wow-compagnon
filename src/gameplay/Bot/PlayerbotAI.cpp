@@ -237,6 +237,8 @@ PlayerbotAI::PlayerbotAI(Player* bot)
 PlayerbotAI::~PlayerbotAI()
 {
     SaveSelfbotCycle(this);
+    if (bot && farmObserver.active)
+        bot->SetTaxiCheater(farmObserver.taxiCheaterBefore);
     for (uint8 i = 0; i < BOT_STATE_MAX; i++)
     {
         if (engines[i])

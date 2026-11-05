@@ -583,6 +583,7 @@ namespace
                 ObserveCompanionGoal(ai, CompanionGoals::Domain::Guild, CompanionGoals::State::Opportunity, reason);
                 return false;
             };
+            bool observer = IsCompanionFarmObserver(ai);
             bool independent = ai && IsCompanionFarming(ai);
             if (_farmRevision && (!independent || GetCompanionFarmAssignment(ai).revision != _farmRevision))
                 return blocked("farm_assignment_changed");
@@ -590,7 +591,7 @@ namespace
                 !master || !player->IsInWorld() ||
                 ai->GetMaster() != master || !IsCompanionInventoryManaged(ai) ||
                 player->IsInCombat() || !player->IsAlive() ||
-                player->GetGroup() != master->GetGroup() || !player->GetGroup() ||
+                (!observer && (player->GetGroup() != master->GetGroup() || !player->GetGroup())) ||
                 player->GetGuildId() != master->GetGuildId() || !player->GetGuildId() ||
                 player->GetTradeData() || player->IsBeingTeleported() ||
                 !player->GetSession() || !master->GetSession() ||

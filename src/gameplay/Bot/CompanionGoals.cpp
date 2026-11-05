@@ -115,12 +115,15 @@ bool CompanionGoalPermitted(PlayerbotAI* ai, CompanionGoals::Domain domain)
         return true;
     std::lock_guard<std::mutex> lock(goalsMutex);
     auto* book = Find(ai->GetBot());
-    return history.Ready && (!book || book->Permitted(domain, Now()));
+    return history.Ready && ((IsCompanionFarmObserver(ai) && domain == CompanionGoals::Domain::Gathering) ||
+        !book || book->Permitted(domain, Now()));
 }
 
 CompanionFarm::Assignment GetCompanionFarmAssignment(PlayerbotAI* ai)
 {
     std::lock_guard<std::mutex> lock(goalsMutex);
+    if (IsCompanionFarmObserver(ai))
+        return ai->farmObserver.assignment;
     auto* book = ai ? Find(ai->GetBot()) : nullptr;
     return book ? book->farming : CompanionFarm::Assignment{};
 }
@@ -130,6 +133,15 @@ bool SetCompanionFarmAssignment(PlayerbotAI* ai, CompanionFarm::Assignment const
     if (!IsCompanionInventoryManaged(ai) || !assignment.Valid())
         return false;
     std::lock_guard<std::mutex> lock(goalsMutex);
+    if (IsCompanionFarmObserver(ai))
+    {
+        auto& current = ai->farmObserver.assignment;
+        if (current.revision != assignment.revision || uint32_t(assignment.revision) == UINT32_MAX)
+            return false;
+        current = assignment;
+        ++current.revision;
+        return true;
+    }
     auto* book = Find(ai->GetBot(), true);
     if (!book || book->farming.revision != assignment.revision || assignment.revision == UINT64_MAX)
         return false;
@@ -153,6 +165,17 @@ void ObserveCompanionFarming(PlayerbotAI* ai, uint64_t revision, std::string con
     uint32_t harvested, uint32_t destinationZone)
 {
     std::lock_guard<std::mutex> lock(goalsMutex);
+    if (IsCompanionFarmObserver(ai))
+    {
+        auto& current = ai->farmObserver.assignment;
+        if (current.revision != revision)
+            return;
+        current.status = status;
+        if (destinationZone)
+            current.destinationZone = destinationZone;
+        current.harvested = uint32_t(std::min<uint64_t>(UINT32_MAX, uint64_t(current.harvested) + harvested));
+        return;
+    }
     auto* book = ai ? Find(ai->GetBot()) : nullptr;
     if (!book || book->farming.revision != revision ||
         (book->farming.status == status && !harvested &&
@@ -174,7 +197,8 @@ bool CompanionGoalAllowed(PlayerbotAI* ai, CompanionGoals::Domain domain)
         return true;
     std::lock_guard<std::mutex> lock(goalsMutex);
     auto* book = Find(ai->GetBot());
-    return history.Ready && (!book || book->Allowed(domain, Now(), ai->GetBot()->GetMoney()));
+    return history.Ready && ((IsCompanionFarmObserver(ai) && domain == CompanionGoals::Domain::Gathering) ||
+        !book || book->Allowed(domain, Now(), ai->GetBot()->GetMoney()));
 }
 
 bool CompanionGoalRequested(PlayerbotAI* ai, CompanionGoals::Domain domain)
