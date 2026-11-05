@@ -81,7 +81,13 @@ struct SpellInfo
 };
 struct SpellMgr
 {
-    std::map<uint32, SpellInfo> spells{{2580, {{{45, 3}}}}, {2383, {{{45, 2}}}}, {1494, {{{44, 1}}}};
+    std::map<uint32, SpellInfo> spells;
+    SpellMgr()
+    {
+        spells[2580].effects.push_back({45, 3});
+        spells[2383].effects.push_back({45, 2});
+        spells[1494].effects.push_back({44, 1});
+    }
     SpellInfo const* GetSpellInfo(uint32 id) const
     { auto it = spells.find(id); return it == spells.end() ? nullptr : &it->second; }
 } spellMgr;
