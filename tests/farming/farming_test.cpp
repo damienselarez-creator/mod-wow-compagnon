@@ -369,6 +369,12 @@ int main(int argc, char** argv)
     ai.master.combat = true;
     UpdateCompanionFarming(&ai, 1000);
     assert(IsCompanionFarming(&ai)); // Owner distance, map and combat do not cancel the job.
+    ai.runtime->observedMoney = 999;
+    auto vendorKey = uint64(SourceKind::Vendor) << 32;
+    auto resourceKey = uint64(SourceKind::Deposit) << 32 | 1;
+    ai.runtime->rejected = {vendorKey, resourceKey};
+    UpdateCompanionFarming(&ai, 0);
+    assert(!ai.runtime->rejected.count(vendorKey) && ai.runtime->rejected.count(resourceKey));
     assert(BankAccess(&ai, GetCompanionFarmAssignment(&ai).revision));
     ai.bot.canUseBank = false;
     assert(!BankAccess(&ai, GetCompanionFarmAssignment(&ai).revision));

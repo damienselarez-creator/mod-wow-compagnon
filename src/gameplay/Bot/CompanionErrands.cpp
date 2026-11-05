@@ -2587,18 +2587,21 @@ bool PrepareCompanionInventory(PlayerbotAI* ai)
     auto& state = *ai->companionErrands;
     if (!state.bagInventoryDue && !state.inventoryDue)
         return false;
+    bool worked = false;
     if (state.bagInventoryDue && BagMaintenanceEligible(ai))
     {
         MaintainCompanionBags(ai);
         state.bagInventoryDue = false;
+        worked = true;
     }
     if (state.inventoryDue)
     {
         if (CompanionGoalPermitted(ai, GoalDomain::Equipment))
             ai->DoSpecificAction("equip upgrade", Event(), true);
         state.inventoryDue = false;
+        worked = true;
     }
-    return true;
+    return worked;
 }
 
 bool CompanionInventoryStorageNeeded(PlayerbotAI* ai)

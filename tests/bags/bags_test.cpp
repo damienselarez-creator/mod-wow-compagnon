@@ -358,6 +358,9 @@ int main()
     ai.companionErrands->bagInventoryDue = ai.companionErrands->inventoryDue = true;
     assert(PrepareCompanionInventory(&ai) && ai.equips == 1);
     assert(!PrepareCompanionInventory(&ai)); // No repeated inventory scan without a new event.
+    ai.permitted = false; ai.companionErrands->bagInventoryDue = true;
+    assert(!PrepareCompanionInventory(&ai)); // A forbidden bag action cannot starve farming.
+    ai.permitted = true;
     independentFarm = false;
     assert(!BagMaintenanceEligible(&ai));
 

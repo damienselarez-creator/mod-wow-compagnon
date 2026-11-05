@@ -134,7 +134,7 @@ struct CompanionFarmingState
     bool ready = true;
     uint64 revision = UINT64_MAX;
     bool indexed = false, sitesDue = true, suppliesAllowed = false;
-    uint32 project = 0, reserve = 0, trackingSpell = 0;
+    uint32 project = 0, reserve = 0, trackingSpell = 0, observedMoney = 0;
     uint32 batchRemaining = 0, completedBatches = 0;
     std::map<uint32, uint32> materialTargets;
     std::map<uint32, double> sourceCosts;
@@ -1207,6 +1207,7 @@ void UpdateCompanionFarming(PlayerbotAI* ai, uint32_t elapsed)
         stored = std::make_shared<CompanionFarmingState>();
         stored->revision = assignment.revision;
         stored->reserve = bot->GetMoney() / 5;
+        stored->observedMoney = bot->GetMoney();
     }
     if (!FarmOwner(ai))
     {
@@ -1258,6 +1259,18 @@ void UpdateCompanionFarming(PlayerbotAI* ai, uint32_t elapsed)
     if (!stored)
         stored = std::make_shared<CompanionFarmingState>();
     auto& state = *stored;
+    uint32 money = bot->GetMoney();
+    if (money > state.observedMoney)
+    {
+        std::erase_if(state.rejected, [](uint64 key)
+        {
+            auto kind = SourceKind(key >> 32);
+            return kind == SourceKind::Vendor || kind == SourceKind::InventoryVendor;
+        });
+        state.sourceCosts.clear();
+        state.planDue = state.ready = true;
+    }
+    state.observedMoney = money;
     if (bot->IsInCombat())
         if (Unit* victim = bot->GetVictim(); victim && CompanionFarmAttackAllowed(ai, victim))
             state.defenseTarget = victim->GetGUID();
