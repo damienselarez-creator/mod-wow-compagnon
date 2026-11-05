@@ -14,6 +14,7 @@
 #include "CompanionProfessions.h"
 #include "CompanionGoalPolicy.h"
 #include "ProfessionPlan.h"
+#include "CompanionFarmProjectPolicy.h"
 
 using uint8 = uint8_t;
 using uint16 = uint16_t;
@@ -161,7 +162,11 @@ struct ItemUsageValue
     static std::string GetConsumableType(ItemTemplate const*, uint32) { return "healing potion"; }
     static bool SpellGivesSkillUp(uint32, Player*) { return skillUp; }
 };
-struct SkillRecord { uint32 SkillLine = 164, MinSkillLineRank = 0; };
+struct SkillRecord
+{
+    uint32 SkillLine = 164, MinSkillLineRank = 0;
+    uint32 TrivialSkillLineRankLow = 100, TrivialSkillLineRankHigh = 200;
+};
 struct PlayerbotSpellRepository
 {
     SkillRecord line;
@@ -268,6 +273,29 @@ void TestProfessionPlans()
     assert(plan.root == 502 && plan.next == 500 && plan.missing.at(5) == 4);
     self.spells.erase(504);
     spellMgr.spells.erase(504);
+    self.counts[5] = self.counts[6] = self.counts[7] = 0;
+    plan = PlanCompanionProfession(&ai, {}, 502, available, 10, true);
+    // Ten crafts share intermediate surpluses: 30 components need 15 bars, plus 10 direct bars.
+    assert(plan.root == 502 && plan.quantity == 10 && plan.missing.at(5) == 50);
+    self.counts[5] = 10;
+    assert(PlanCompanionProfession(&ai, {}, 502, available, 10, true).missing.at(5) == 40);
+    repository.lines[502].TrivialSkillLineRankLow = 40;
+    repository.lines[502].TrivialSkillLineRankHigh = 60;
+    self.skillValues[164] = 49;
+    assert(PlanCompanionProfession(&ai, {}, 502, available, 10, true).root == 502);
+    self.skillValues[164] = 50;
+    assert(PlanCompanionProfession(&ai, {}, 502, available, 10, true).root != 502);
+    repository.lines[502].TrivialSkillLineRankLow = 100;
+    repository.lines[502].TrivialSkillLineRankHigh = 200;
+    self.skillValues[164] = 40;
+    self.skillValues[SKILL_MINING] = 100;
+    repository.lines[500].TrivialSkillLineRankLow = 25;
+    repository.lines[500].TrivialSkillLineRankHigh = 70;
+    self.counts[5] = 50;
+    plan = PlanCompanionProfession(&ai, {}, 502, available, 10, true);
+    assert(plan.root == 502 && plan.next == 500); // Grey smelting still supports the yellow final recipe.
+    assert(!PlanCompanionProfession(&ai, {}, 502, available, 0, true).root);
+    assert(!PlanCompanionProfession(&ai, {}, 502, available, 11, true).root);
     self.counts[5] = 6;
     plan = PlanCompanionProfession(&ai, {500});
     assert(plan.next != 500); // A failed native recipe is not retried in a tight loop.

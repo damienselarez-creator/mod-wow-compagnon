@@ -42,6 +42,7 @@ int main()
     assert(WorkBudget(11, 59, 2, true));
     assert(!WorkBudget(12, 59, 0, true));
     assert(!WorkBudget(1, 60, 0, true));
-    assert(!WorkBudget(1, 1, 2, false));
+    assert(WorkBudget(1, 1, 9, false));
+    assert(!WorkBudget(1, 1, 10, false));
     std::cout << "PASS: profession thresholds, useful regions, real survey coverage, bounded work and defence\n";
 }

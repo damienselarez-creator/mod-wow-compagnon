@@ -442,6 +442,22 @@ int main(int argc, char** argv)
     assert(work.FinishCraft());
     assert(state.actions == 1 && state.rejectedCrafts.count(2657)); // Refused cast creates no success.
 
+    assert(ProgressRecipe(14, 75, 15, 55));
+    assert(ProgressRecipe(34, 75, 15, 55));
+    assert(!ProgressRecipe(35, 75, 15, 55));
+    assert(!ProgressRecipe(55, 75, 15, 55));
+    assert(!ProgressRecipe(75, 75, 75, 150));
+    state.project = 502;
+    state.batchRemaining = 2;
+    state.craftIntermediate = false;
+    state.craftSpell = 502;
+    state.craftBefore = 1;
+    ai.bot.itemCounts[2840] = 2;
+    assert(work.FinishCraft() && state.batchRemaining == 1 && state.project == 502);
+    state.craftBefore = 2;
+    ai.bot.itemCounts[2840] = 3;
+    assert(work.FinishCraft() && !state.batchRemaining && !state.project && state.completedBatches == 1);
+
     Creature vendor;
     work.purchase = {2320, 4, 3};
     assert(work.BuyMaterials(&vendor));

@@ -135,6 +135,7 @@ struct CompanionFarmingState
     uint64 revision = UINT64_MAX;
     bool indexed = false, sitesDue = true, suppliesAllowed = false;
     uint32 project = 0, reserve = 0, trackingSpell = 0;
+    uint32 batchRemaining = 0, completedBatches = 0;
     std::map<uint32, uint32> materialTargets;
     std::map<uint32, double> sourceCosts;
     bool selected = false;
@@ -528,8 +529,13 @@ namespace
             if (supplies != state.suppliesAllowed)
                 state.sourceCosts.clear();
             state.suppliesAllowed = supplies;
-            auto plan = PlanCompanionProfession(botAI, state.rejectedCrafts, state.project,
-                [this](uint32 item) { return SourceCost(item); });
+            auto cost = [this](uint32 item) { return SourceCost(item); };
+            auto plan = PlanCompanionProfession(botAI, state.rejectedCrafts, state.project, cost,
+                state.project && state.batchRemaining ? state.batchRemaining : 10, true);
+            if (state.project && plan.root != state.project)
+                plan = PlanCompanionProfession(botAI, state.rejectedCrafts, 0, cost, 10, true);
+            if (plan.root != state.project)
+                state.batchRemaining = plan.root ? 10 : 0;
             uint64 skills = 0;
             for (uint32 skill : {SKILL_MINING, SKILL_HERBALISM, SKILL_SKINNING})
                 skills = skills * 997 + bot->GetPureSkillValue(skill);
@@ -937,9 +943,15 @@ namespace
                 if (!state.craftIntermediate)
                 {
                     ++state.products;
-                    state.project = 0;
+                    if (state.batchRemaining)
+                        --state.batchRemaining;
+                    if (!state.batchRemaining)
+                    {
+                        ++state.completedBatches;
+                        state.project = 0;
+                    }
                 }
-                if (!state.craftPrimary)
+                if (!state.craftPrimary && !state.craftIntermediate)
                     ++state.secondary;
                 state.lastRecipe = state.craftSpell;
                 state.lastSkill = state.craftSkill;
@@ -1097,6 +1109,8 @@ CompanionFarmWorkSnapshot GetCompanionFarmWorkSnapshot(PlayerbotAI* ai)
     result.skillBefore = state->lastSkillBefore;
     result.skillAfter = state->lastSkillAfter;
     result.project = state->project;
+    result.batchRemaining = state->batchRemaining;
+    result.completedBatches = state->completedBatches;
     result.trackingSpell = state->trackingSpell;
     uint32 spell = state->trackingSpell;
     result.trackingKnown = spell && ai->GetBot()->HasSpell(spell);

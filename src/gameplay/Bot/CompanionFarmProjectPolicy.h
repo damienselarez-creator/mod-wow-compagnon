@@ -15,6 +15,16 @@ namespace CompanionFarm
         return level < 10 ? 1 : level < 20 ? (level - 10) * 10 : level * 5;
     }
 
+    inline bool ProgressRecipe(uint32_t value, uint32_t maximum, uint32_t yellow, uint32_t grey)
+    {
+        if (value >= maximum)
+            return false;
+        // Match native DBC thresholds, including its fallback for malformed/equal boundaries.
+        if (grey <= yellow)
+            return value < grey;
+        return value < yellow + (grey - yellow) / 2;
+    }
+
     inline uint32_t MissingMaterial(uint32_t target, uint32_t held)
     {
         return target > held ? target - held : 0;

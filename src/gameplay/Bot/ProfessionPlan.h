@@ -43,13 +43,13 @@ namespace SelfbotCraft
         Planner(std::vector<Recipe> const& recipes, std::function<double(uint32_t)> sourceCost)
             : _recipes(recipes), _sourceCost(std::move(sourceCost)) { }
 
-        Plan Build(Recipe const& root, std::map<uint32_t, uint32_t> inventory) const
+        Plan Build(Recipe const& root, std::map<uint32_t, uint32_t> inventory, uint32_t casts = 1) const
         {
             Plan result;
             result.inventory = std::move(inventory);
             std::set<uint32_t> ancestors;
             uint32_t work = 0;
-            result.valid = Make(root, 1, result, ancestors, work);
+            result.valid = Make(root, casts, result, ancestors, work);
             if (!result.valid)
                 result.steps.clear();
             return result;

@@ -101,7 +101,7 @@ namespace CompanionFarm
 
     inline bool WorkBudget(uint32_t products, uint32_t actions, uint32_t secondary, bool primary)
     {
-        return products < 12 && actions < 60 && (primary || secondary < 2);
+        return products < 12 && actions < 60 && (primary || secondary < 10);
     }
 
     inline bool DefensiveAttack(bool hostile, bool combatWithCompanion, bool attackingCompanionOrPet)

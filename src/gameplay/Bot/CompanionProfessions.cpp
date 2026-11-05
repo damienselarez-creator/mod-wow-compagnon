@@ -5,6 +5,7 @@
 #include "CompanionErrands.h"
 #include "CompanionErrandPolicy.h"
 #include "CompanionGoals.h"
+#include "CompanionFarmProjectPolicy.h"
 #include "CastCustomSpellAction.h"
 #include "ItemUsageValue.h"
 #include "Playerbots.h"
@@ -29,10 +30,13 @@ CompanionProfessionPlan PlanCompanionProfession(PlayerbotAI* ai, std::set<uint32
 }
 
 CompanionProfessionPlan PlanCompanionProfession(PlayerbotAI* ai, std::set<uint32_t> const& rejected,
-    uint32_t preferredRoot, std::function<double(uint32_t)> const& sourceCost)
+    uint32_t preferredRoot, std::function<double(uint32_t)> const& sourceCost,
+    uint32_t quantity, bool progressionOnly)
 {
     CompanionProfessionPlan result;
     if (!IsCompanionInventoryManaged(ai) || !CompanionGoalAllowed(ai, CompanionGoals::Domain::Crafting))
+        return result;
+    if (!quantity || quantity > 10)
         return result;
     Player* bot = ai->GetBot();
     CraftRandomItemAction crafting(ai);
@@ -75,7 +79,18 @@ CompanionProfessionPlan PlanCompanionProfession(PlayerbotAI* ai, std::set<uint32
         inventory[recipe.item] = bot->GetItemCount(recipe.item, false);
         uint32 rank = crafting.GetSpellPriority(spell);
         // Rank 60 is the old intermediate-only hint. Dependencies are now resolved by the shared ledger.
-        if (rank && rank != 60)
+        bool eligible = !progressionOnly || CompanionFarm::ProgressRecipe(
+            bot->GetPureSkillValue(skill->SkillLine), bot->GetPureMaxSkillValue(skill->SkillLine),
+            skill->TrivialSkillLineRankLow, skill->TrivialSkillLineRankHigh);
+        if (progressionOnly && eligible && (!rank || rank == 60))
+        {
+            auto const* product = sObjectMgr->GetItemTemplate(recipe.item);
+            bool tradable = product && (product->Bonding == NO_BIND || product->Bonding == BIND_WHEN_EQUIPPED ||
+                product->Bonding == BIND_WHEN_USE);
+            if (tradable)
+                rank = 10; // An explicitly requested work batch may exceed the ordinary one-item practice stock.
+        }
+        if (eligible && rank && rank != 60)
             scores[id] = (skill->SkillLine == SKILL_MINING || skill->SkillLine == SKILL_HERBALISM ? 600u :
                 CompanionErrands::IsPrimary(skill->SkillLine) ? 1000u : 0u) + rank;
         skills[id] = skill->SkillLine;
@@ -100,8 +115,10 @@ CompanionProfessionPlan PlanCompanionProfession(PlayerbotAI* ai, std::set<uint32
     for (auto const& recipe : recipes)
         if (scores.count(recipe.spell))
             roots.push_back(&recipe);
-    std::sort(roots.begin(), roots.end(), [&scores](auto const* left, auto const* right)
+    std::sort(roots.begin(), roots.end(), [&scores, preferredRoot](auto const* left, auto const* right)
     {
+        if ((left->spell == preferredRoot) != (right->spell == preferredRoot))
+            return left->spell == preferredRoot;
         if (scores[left->spell] != scores[right->spell])
             return scores[left->spell] > scores[right->spell];
         if (left->reagents.size() != right->reagents.size())
@@ -117,11 +134,12 @@ CompanionProfessionPlan PlanCompanionProfession(PlayerbotAI* ai, std::set<uint32
         auto score = scores.find(recipe.spell);
         if (score == scores.end())
             continue;
-        auto plan = planner.Build(recipe, inventory);
+        auto plan = planner.Build(recipe, inventory, quantity);
         if (!plan.valid || plan.steps.size() > 32)
             continue;
         CompanionProfessionPlan candidate;
         candidate.root = recipe.spell;
+        candidate.quantity = quantity;
         candidate.materialsFor = recipe.spell;
         candidate.skill = skills[recipe.spell];
         candidate.primary = CompanionErrands::IsPrimary(candidate.skill);

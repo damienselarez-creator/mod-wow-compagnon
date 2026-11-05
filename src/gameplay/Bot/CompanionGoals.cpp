@@ -286,6 +286,7 @@ std::string CompanionGoalsContext(Player* bot)
         auto work = GetCompanionFarmWorkSnapshot(ai);
         facts["farming"]["work"] = {{"gathering_skill", work.skill}, {"tracking_known", work.trackingKnown},
             {"project_recipe", work.project}, {"tracking_spell", work.trackingSpell},
+            {"batch_casts", 10}, {"remaining_casts", work.batchRemaining}, {"completed_batches", work.completedBatches},
             {"tracking_active", work.trackingActive}, {"confirmed_craft_actions", work.actions},
             {"finished_products", work.products}, {"last_recipe", work.lastRecipe},
             {"last_skill", work.lastSkill}, {"skill_before", work.skillBefore}, {"skill_after", work.skillAfter}};
@@ -334,6 +335,9 @@ std::string CompanionGoalsContext(Player* bot)
         "Only confirmed_operations attest completed native actions; travelling/pending are intentions. "
         "Never invent bag names, vendor prices, purchases, learned spells or completed projects. "
         "The profession project is a bounded plan, not a completed craft or a discovered deposit. "
+        "Independent work prepares batches of ten crafts from orange or yellow recipes, with a shared material ledger. "
+        "It changes recipe when progression turns green; necessary intermediate transforms may be grey. "
+        "Ten crafts do not guarantee ten skill points. "
         "Independent farming chooses a region by profession rank, material needs and resource coverage. "
         "Survey points are potential areas, not observed or guaranteed spawns. Tracking is active only when verified. "
         "The companion defends itself and may hunt a safe creature only for missing project materials. "
