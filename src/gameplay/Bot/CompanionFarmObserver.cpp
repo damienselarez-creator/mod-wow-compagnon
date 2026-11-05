@@ -115,8 +115,8 @@ namespace
             }
         handler->SendSysMessage(work.trackingActive ? "[Farming] Detection des ressources active." :
             work.trackingKnown ? "[Farming] Detection connue, actuellement inactive." :
-                "[Farming] Aucune detection disponible pour la ressource visee.");
-        handler->SendSysMessage(("[Farming] Recoltes confirmees : " + std::to_string(assignment.harvested) +
+                "[Farming] Aucune detection selectionnee pour le moment.");
+        handler->SendSysMessage(("[Farming] Objets recoltes confirmes : " + std::to_string(assignment.harvested) +
             ". Arret : .playerbots farm stop").c_str());
     }
 }
