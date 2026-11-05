@@ -28,6 +28,7 @@ void ObserveCompanionFarming(PlayerbotAI* ai, uint64_t revision, std::string con
 bool IsCompanionFarming(PlayerbotAI* ai);
 bool IsCompanionReturningFromFarm(PlayerbotAI* ai);
 bool CompanionFarmAttackAllowed(PlayerbotAI* ai, Unit* target);
+bool CompanionFarmAreaAttackAllowed(PlayerbotAI* ai, Unit* center, float radius);
 void UpdateCompanionFarming(PlayerbotAI* ai, uint32_t elapsed);
 bool ExecuteCompanionFarming(PlayerbotAI* ai);
 bool IsCompanionFarmLoot(PlayerbotAI* ai, ObjectGuid guid);

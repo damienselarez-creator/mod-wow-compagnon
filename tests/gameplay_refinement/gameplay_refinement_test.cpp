@@ -204,6 +204,8 @@ struct PlayerbotAI
 bool IsCompanionInventoryManaged(PlayerbotAI* ai) { return ai->managed; }
 bool farming = false, farmAttack = true;
 bool IsCompanionFarming(PlayerbotAI*) { return farming; }
+bool farmArea = true;
+bool CompanionFarmAreaAttackAllowed(PlayerbotAI*, Unit*, float) { return farmArea; }
 Unit* excludedFarmTarget = nullptr;
 bool CompanionFarmAttackAllowed(PlayerbotAI*, Unit* target) { return farmAttack && target != excludedFarmTarget; }
 #include "combat.inc"
@@ -293,6 +295,9 @@ int main()
     sPlayerbotAIConfig.companionCombatRefinement = false;
     assert(!CompanionCombatSpellAllowed(&ai, &bot, &area));
     excludedFarmTarget = nullptr;
+    farmArea = false;
+    assert(!CompanionCombatSpellAllowed(&ai, &bot, &area));
+    farmArea = true;
     assert(CompanionCombatSpellAllowed(&ai, &bot, &area));
     farming = false; bot.combat = false; enemy.cc = true;
     sPlayerbotAIConfig.companionCombatRefinement = true;

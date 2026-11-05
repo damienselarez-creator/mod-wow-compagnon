@@ -227,6 +227,8 @@ bool CompanionCombatSpellAllowed(PlayerbotAI* ai, Unit* target, SpellInfo const*
     if (radius > 0.0f)
     {
         Unit* center = aroundCaster ? bot : target;
+        if (!CompanionFarmAreaAttackAllowed(ai, center, radius))
+            return false;
         GuidVector const nearby = ai->GetAiObjectContext()->GetValue<GuidVector>("nearest hostile npcs")->Get();
         for (ObjectGuid const guid : nearby)
             if (Unit* enemy = ai->GetUnit(guid); enemy && enemy->IsAlive() && enemy->GetMap() == bot->GetMap() &&

@@ -226,6 +226,21 @@ bool CompanionFarmAttackAllowed(PlayerbotAI* ai, Unit* target)
     return false;
 }
 
+bool CompanionFarmAreaAttackAllowed(PlayerbotAI* ai, Unit* center, float radius)
+{
+    if (!IsCompanionFarming(ai) || !center || radius <= 0.0f)
+        return true;
+    std::list<Unit*> enemies;
+    Acore::AnyUnfriendlyUnitInObjectRangeCheck check(center, ai->GetBot(), radius + 10.0f);
+    Acore::UnitListSearcher<Acore::AnyUnfriendlyUnitInObjectRangeCheck> search(center, enemies, check);
+    Cell::VisitObjects(center, search, radius + 10.0f);
+    for (Unit* enemy : enemies)
+        if (enemy->IsAlive() && center->IsWithinDistInMap(enemy, radius + enemy->GetCombatReach()) &&
+            !CompanionFarmAttackAllowed(ai, enemy))
+            return false;
+    return true;
+}
+
 void CancelCompanionFarmRuntime(PlayerbotAI* ai)
 {
     if (!IsCompanionInventoryManaged(ai) || !ai->companionErrands)

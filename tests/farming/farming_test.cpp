@@ -10,6 +10,7 @@
 #include <deque>
 #include <iostream>
 #include <limits>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <random>
@@ -76,6 +77,12 @@ struct Unit
     Player* owner = nullptr;
     bool combatWithBot = false;
     bool hostile = true;
+    bool alive = true;
+    float position = 0;
+    bool IsAlive() const { return alive; }
+    float GetCombatReach() const { return 1; }
+    bool IsWithinDistInMap(Unit const* other, float radius) const
+    { return std::abs(position - other->position) <= radius; }
     bool creature = true;
     Unit* ToCreature() { return creature ? this : nullptr; }
     bool IsHostileTo(Player*) const { return hostile; }
@@ -84,6 +91,24 @@ struct Unit
     Player* GetCharmerOrOwnerPlayerOrPlayerItself() { return owner; }
     bool IsInCombatWith(Player*) { return combatWithBot; }
 };
+std::vector<Unit*> nearbyUnits;
+namespace Acore
+{
+    struct AnyUnfriendlyUnitInObjectRangeCheck
+    {
+        AnyUnfriendlyUnitInObjectRangeCheck(Unit*, Player*, float) { }
+    };
+    template<class Check> struct UnitListSearcher
+    {
+        std::list<Unit*>& targets;
+        UnitListSearcher(Unit*, std::list<Unit*>& list, Check&) : targets(list) { }
+    };
+}
+namespace Cell
+{
+    template<class Search> void VisitObjects(Unit*, Search& search, float)
+    { for (Unit* unit : nearbyUnits) search.targets.push_back(unit); }
+}
 constexpr uint32 PLAYERSPELL_REMOVED = 1;
 struct KnownSpell { uint32 State = 0; bool Active = true; };
 struct Effect { uint32 ApplyAuraName = 0; int32_t MiscValue = 0; };
@@ -393,6 +418,16 @@ int main(int argc, char** argv)
     state.selected = true;
     lootIndex.Add(CompanionLootSourceIndex::Kind::Creature, 100, {2592, 0, 100, false, 1, 0, 1});
     assert(CompanionFarmAttackAllowed(&ai, &neutral));
+    nearbyUnits = {&neutral};
+    assert(CompanionFarmAreaAttackAllowed(&ai, &ai.bot, 5));
+    Unit otherNeutral; otherNeutral.guid.value = 11;
+    nearbyUnits.push_back(&otherNeutral);
+    assert(!CompanionFarmAreaAttackAllowed(&ai, &ai.bot, 5)); // Neutral bystanders are protected too.
+    otherNeutral.position = 20;
+    assert(CompanionFarmAreaAttackAllowed(&ai, &ai.bot, 5));
+    otherNeutral.position = 0; otherNeutral.alive = false;
+    assert(CompanionFarmAreaAttackAllowed(&ai, &ai.bot, 5));
+    nearbyUnits.clear();
     ai.bot.itemCounts[2592] = 2;
     assert(!CompanionFarmAttackAllowed(&ai, &neutral)); // Stop hunting at the project quantity.
     ai.bot.itemCounts.clear();
