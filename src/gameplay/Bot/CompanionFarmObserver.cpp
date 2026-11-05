@@ -52,6 +52,8 @@ namespace
 
     char const* Activity(std::string const& status)
     {
+        if (status == "farm_position_changed")
+            return "Position changee : reevaluation du projet depuis ici";
         if (status == "travelling_to_workshop")
             return "Trajet vers un atelier pour transformer ou fabriquer";
         if (status == "scouting_profession_region" || status == "profession_region_selected")

@@ -4,6 +4,7 @@
 #ifndef COMPANION_FARM_TRAVEL_POLICY_H
 #define COMPANION_FARM_TRAVEL_POLICY_H
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -12,6 +13,23 @@
 
 namespace CompanionFarm
 {
+    struct PositionSample
+    {
+        bool ready = false;
+        float x = 0, y = 0, z = 0;
+
+        bool Observe(float px, float py, float pz, uint32_t elapsed)
+        {
+            float distance = std::hypot(std::hypot(px - x, py - y), pz - z);
+            bool relocated = ready && distance > std::max(256.0f, float(elapsed) * 0.05f);
+            x = px;
+            y = py;
+            z = pz;
+            ready = true;
+            return relocated;
+        }
+    };
+
     struct RouteProgress
     {
         static constexpr uint32_t Timeout = 30000;

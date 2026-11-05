@@ -289,6 +289,46 @@ struct FarmWorkFixture
     PlayerbotAI* botAI;
     Player* bot;
     CompanionFarmingState& state;
+    bool usefulNode = false, survey = false, room = true;
+    std::vector<std::string> decisions;
+    bool HasRoom(Player*) const { return room; }
+    bool Needed(FarmSource const& source) const { return source.loot == 99; }
+    bool SelectInventoryService() { decisions.push_back("inventory"); return false; }
+    bool SelectBank() { decisions.push_back("bank"); return false; }
+    bool SelectSupply() { decisions.push_back("supply"); return false; }
+    bool SelectDefenceLoot() { decisions.push_back("defence"); return false; }
+    bool SelectHunt() { decisions.push_back("hunt"); return false; }
+    bool SelectVisible()
+    {
+        decisions.push_back("visible");
+        if (usefulNode)
+        {
+            state.selected = true;
+            state.source.kind = SourceKind::Deposit;
+            state.source.loot = 99;
+        }
+        return usefulNode;
+    }
+    bool SelectSurvey()
+    {
+        decisions.push_back("survey");
+        if (survey)
+        {
+            state.selected = true;
+            state.source.kind = SourceKind::Survey;
+        }
+        return survey;
+    }
+    bool SelectWork()
+    {
+        decisions.push_back("work");
+        state.selected = true;
+        state.source.kind = SourceKind::Workshop;
+        state.craftSpell = state.plan.next;
+        return true;
+    }
+    bool Wait(char const*, char const*, char const*) { decisions.push_back("wait"); return true; }
+#include "work_selection.inc"
 #include "work_finish.inc"
     double SourceCost(uint32) { return 10; }
 #include "project_refresh.inc"
@@ -656,5 +696,51 @@ int main(int argc, char** argv)
     std::ofstream(path) << json.dump();
     assert(!restart.Load(path));
     std::filesystem::remove(path);
+    PlayerbotAI selectionAI;
+    selectionAI.runtime = std::make_shared<CompanionFarmingState>();
+    auto& selection = *selectionAI.runtime;
+    selection.project = 2662;
+    selection.plan.next = selection.craftSpell = 2657;
+    selection.materialTargets = {{2770, 40}};
+    selectionAI.bot.itemCounts[2770] = 7;
+    selection.sources.push_back({SourceKind::Deposit, 1, 99});
+    selection.selected = true;
+    selection.source.kind = SourceKind::Workshop;
+    selectionAI.castAccepted = false;
+    FarmWorkFixture choice{&selectionAI, &selectionAI.bot, selection};
+    choice.usefulNode = true;
+    assert(choice.CollectingMaterials());
+    assert(!choice.PrepareDestination());
+    assert(selection.selected && selection.source.kind == SourceKind::Deposit);
+    assert(std::count(choice.decisions.begin(), choice.decisions.end(), "work") == 0);
+    assert(std::count(choice.decisions.begin(), choice.decisions.end(), "visible") == 1);
+    assert(!choice.PrepareDestination()); // Existing ore does not interrupt collecting the rest of the batch.
+    assert(std::count(choice.decisions.begin(), choice.decisions.end(), "work") == 0);
+    selectionAI.bot.itemCounts[2770] = 40;
+    assert(!choice.CollectingMaterials());
+    assert(choice.PrepareDestination());
+    assert(selection.source.kind == SourceKind::Workshop);
+    assert(std::count(choice.decisions.begin(), choice.decisions.end(), "work") == 1);
+    selectionAI.bot.itemCounts[2770] = 7;
+    selectionAI.castAccepted = true;
+    choice.decisions.clear();
+    assert(!choice.PrepareDestination()); // Transforming at an already accessible focus needs no separate journey.
+    assert(selection.selected && selection.source.kind == SourceKind::Workshop && choice.decisions.empty());
+
+    PlayerbotAI relocated;
+    relocated.farmObserver.active = true;
+    relocated.farmObserver.assignment.mode = Mode::Working;
+    relocated.farmObserver.assignment.status = "searching";
+    relocated.farmObserver.assignment.revision = uint64(30) << 32;
+    relocated.runtime = std::make_shared<CompanionFarmingState>();
+    relocated.runtime->revision = relocated.farmObserver.assignment.revision;
+    relocated.runtime->position.Observe(0, 0, 0, 0);
+    relocated.runtime->selected = relocated.runtime->indexed = true;
+    relocated.runtime->region.zone = 130;
+    relocated.bot.x = 2000;
+    UpdateCompanionFarming(&relocated, 1000);
+    assert(!relocated.runtime->selected && !relocated.runtime->indexed && relocated.runtime->region.zone == 0);
+    assert(GetCompanionFarmAssignment(&relocated).status == "farm_position_changed");
+
     std::cout << "PASS: actual assignment persistence, safe start, independent work, native loot confirmation and recall\n";
 }

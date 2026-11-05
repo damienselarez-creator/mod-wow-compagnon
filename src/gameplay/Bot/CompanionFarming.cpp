@@ -159,6 +159,7 @@ struct CompanionFarmingState
     std::set<uint32> rejectedCrafts;
     std::vector<FarmSource> facilities;
     CompanionFarm::RouteProgress route;
+    CompanionFarm::PositionSample position;
     uint32 before = 0;
     ObjectGuid target;
     FarmSource source;
@@ -337,54 +338,8 @@ namespace
             RefreshPlan();
             if (state.sitesDue)
                 BuildSites();
-            if (state.selected && state.source.kind == SourceKind::Workshop &&
-                state.plan.next != state.craftSpell)
-                ClearFarmTarget(botAI, state);
-            if (state.selected && !state.awaitingLoot &&
-                (((state.source.kind == SourceKind::Deposit || state.source.kind == SourceKind::Survey) &&
-                    state.project) || state.source.hunt))
-            {
-                FarmSource resource = state.source;
-                if (resource.kind == SourceKind::Survey)
-                    resource.kind = resource.hunt ? SourceKind::Creature : SourceKind::Deposit;
-                if (!Needed(resource))
-                {
-                    ClearFarmTarget(botAI, state);
-                    ObserveCompanionFarming(botAI, state.revision, "project_component_already_covered");
-                }
-            }
-            if (state.selected && (state.source.kind == SourceKind::Survey ||
-                state.source.kind == SourceKind::Deposit || state.source.hunt) && state.plan.next)
-            {
-                ClearFarmTarget(botAI, state);
-                if (SelectWork())
-                    return true;
-            }
-            if (!state.selected)
-            {
-                if (!HasRoom(bot) && SelectInventoryService())
-                    return true;
-                if (!HasRoom(bot) && SelectBank())
-                    return true;
-                if (SelectWork())
-                    return true;
-                if (SelectSupply())
-                    return true;
-                if (SelectBank())
-                    return true;
-                if (!HasRoom(bot))
-                    return Wait("bags_full", "Mes sacs sont pleins, je ne peux plus recolter pour le moment.",
-                        "My bags are full; I cannot gather more for now.");
-                if (!SelectDefenceLoot() && !SelectVisible() && !SelectHunt() && !SelectSurvey())
-                    return Wait("no_useful_profession_region", "Je n'ai pas de ressource adaptee a chercher ici. "
-                        "Je garde mes materiaux pour mon artisanat.",
-                        "I have no suitable resource to seek here. I am keeping my materials for crafting.");
-            }
-            else if (state.source.kind == SourceKind::Survey)
-            {
-                if (!SelectDefenceLoot() && !SelectVisible())
-                    SelectHunt();
-            }
+            if (PrepareDestination())
+                return true;
             if (EnsureTracking())
                 return true;
             if (state.awaitingLoot)
@@ -552,6 +507,76 @@ namespace
                 !bot->isMoving() && !IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL))
                 return Reject("resource_route_unavailable");
             return true;
+        }
+
+        bool CollectingMaterials()
+        {
+            if (!state.project || state.materialTargets.empty())
+                return false;
+            bool missing = false;
+            for (auto const& [item, target] : state.materialTargets)
+                missing = missing || CompanionFarm::MissingMaterial(target, bot->GetItemCount(item, false));
+            return missing && std::any_of(state.sources.begin(), state.sources.end(),
+                [this](FarmSource const& source) { return Needed(source); });
+        }
+
+        // Return true only when the decision already consumed this action tick.
+        bool PrepareDestination()
+        {
+            bool gathering = CollectingMaterials();
+            if (state.selected && state.source.kind == SourceKind::Workshop &&
+                (state.plan.next != state.craftSpell ||
+                    (gathering && !botAI->CanCastSpell(state.craftSpell, bot))))
+                ClearFarmTarget(botAI, state);
+            if (state.selected && !state.awaitingLoot &&
+                (((state.source.kind == SourceKind::Deposit || state.source.kind == SourceKind::Survey) &&
+                    state.project) || state.source.hunt))
+            {
+                FarmSource resource = state.source;
+                if (resource.kind == SourceKind::Survey)
+                    resource.kind = resource.hunt ? SourceKind::Creature : SourceKind::Deposit;
+                if (!Needed(resource))
+                {
+                    ClearFarmTarget(botAI, state);
+                    ObserveCompanionFarming(botAI, state.revision, "project_component_already_covered");
+                }
+            }
+            if (state.selected && !state.awaitingLoot && (state.source.kind == SourceKind::Survey ||
+                state.source.kind == SourceKind::Deposit || state.source.hunt) && state.plan.next && !gathering)
+            {
+                ClearFarmTarget(botAI, state);
+                if (SelectWork())
+                    return true;
+            }
+            if (!state.selected)
+            {
+                if (!HasRoom(bot) && SelectInventoryService())
+                    return true;
+                if (!HasRoom(bot) && SelectBank())
+                    return true;
+                if (gathering && HasRoom(bot) &&
+                    (SelectDefenceLoot() || SelectVisible() || SelectHunt() || SelectSurvey()))
+                    return false;
+                if (SelectWork())
+                    return true;
+                if (SelectSupply())
+                    return true;
+                if (SelectBank())
+                    return true;
+                if (!HasRoom(bot))
+                    return Wait("bags_full", "Mes sacs sont pleins, je ne peux plus recolter pour le moment.",
+                        "My bags are full; I cannot gather more for now.");
+                if (!SelectDefenceLoot() && !SelectVisible() && !SelectHunt() && !SelectSurvey())
+                    return Wait("no_useful_profession_region", "Je n'ai pas de ressource adaptee a chercher ici. "
+                        "Je garde mes materiaux pour mon artisanat.",
+                        "I have no suitable resource to seek here. I am keeping my materials for crafting.");
+            }
+            else if (state.source.kind == SourceKind::Survey)
+            {
+                if (!SelectDefenceLoot() && !SelectVisible())
+                    SelectHunt();
+            }
+            return false;
         }
 
         void RefreshPlan()
@@ -918,7 +943,7 @@ namespace
             state.craftSpell = spell->Id;
             if (botAI->CanCastSpell(spell->Id, bot))
                 return CastWork();
-            if (!spell->RequiresSpellFocus)
+            if (!spell->RequiresSpellFocus || CollectingMaterials())
                 return false;
             FarmSource const* best = nullptr;
             float distance = std::numeric_limits<float>::max();
@@ -1265,6 +1290,15 @@ void UpdateCompanionFarming(PlayerbotAI* ai, uint32_t elapsed)
     if (!stored)
         stored = std::make_shared<CompanionFarmingState>();
     auto& state = *stored;
+    if (state.position.Observe(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), elapsed))
+    {
+        ClearFarmTarget(ai, state);
+        state.indexed = false;
+        state.planDue = state.sitesDue = true;
+        state.region = {};
+        state.route = {};
+        ObserveCompanionFarming(ai, state.revision, "farm_position_changed");
+    }
     uint32 money = bot->GetMoney();
     if (money > state.observedMoney)
     {

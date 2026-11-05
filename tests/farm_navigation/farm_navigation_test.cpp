@@ -130,6 +130,12 @@ struct NewRpgBaseAction
 int main()
 {
     using namespace CompanionFarm;
+    PositionSample position;
+    assert(!position.Observe(0, 0, 0, 0));
+    assert(!position.Observe(20, 0, 0, 1000));
+    assert(position.Observe(2000, 0, 0, 1000));
+    assert(!position.Observe(2010, 0, 0, 1000));
+    assert(!position.Observe(3000, 0, 0, 60000)); // A long update interval can contain legitimate travel.
     RouteProgress progress;
     assert(progress.Observe(0, 0, 0, 500));
     assert(progress.Observe(32, 0, 0, 520)); // A genuine detour is allowed.
