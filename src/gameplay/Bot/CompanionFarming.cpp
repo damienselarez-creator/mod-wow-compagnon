@@ -7,6 +7,7 @@
 #include "CompanionLootSources.h"
 #include "CompanionProfessions.h"
 #include "CompanionFarmRegionPolicy.h"
+#include "CompanionFarmTravelPolicy.h"
 #include "CompanionFarmProjectPolicy.h"
 #include "CompanionErrandPolicy.h"
 #include "AttackAction.h"
@@ -157,8 +158,7 @@ struct CompanionFarmingState
     std::set<uint64> visited;
     std::set<uint32> rejectedCrafts;
     std::vector<FarmSource> facilities;
-    float closest = std::numeric_limits<float>::max();
-    float progressX = 0, progressY = 0, progressZ = 0;
+    CompanionFarm::RouteProgress route;
     uint32 before = 0;
     ObjectGuid target;
     FarmSource source;
@@ -337,8 +337,12 @@ namespace
             RefreshPlan();
             if (state.sitesDue)
                 BuildSites();
+            if (state.selected && state.source.kind == SourceKind::Workshop &&
+                state.plan.next != state.craftSpell)
+                ClearFarmTarget(botAI, state);
             if (state.selected && !state.awaitingLoot &&
-                ((state.source.kind == SourceKind::Deposit && state.project) || state.source.hunt))
+                (((state.source.kind == SourceKind::Deposit || state.source.kind == SourceKind::Survey) &&
+                    state.project) || state.source.hunt))
             {
                 FarmSource resource = state.source;
                 if (resource.kind == SourceKind::Survey)
@@ -395,6 +399,8 @@ namespace
                 }
                 return Travel("scouting_profession_region");
             }
+            if (state.source.kind == SourceKind::Workshop && botAI->CanCastSpell(state.craftSpell, bot))
+                return CastWork();
             WorldObject* object = (state.source.kind == SourceKind::Creature ||
                 state.source.kind == SourceKind::Vendor || state.source.kind == SourceKind::InventoryVendor) ?
                 static_cast<WorldObject*>(state.target.IsEmpty() ?
@@ -416,10 +422,11 @@ namespace
                     state.source.kind == SourceKind::Vendor ? "travelling_to_profession_supplier" :
                         "approaching_observed_resource");
             }
-            if (!bot->CanSeeOrDetect(object) || !bot->IsWithinLOSInMap(object) || !Safe(object))
+            bool workshop = state.source.kind == SourceKind::Workshop;
+            if ((!workshop && (!bot->CanSeeOrDetect(object) || !bot->IsWithinLOSInMap(object))) || !Safe(object))
                 return Reject("resource_unsafe_or_invisible");
             if (GameObject* go = object->ToGameObject(); go &&
-                (!go->isSpawned() || go->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE)))
+                (!go->isSpawned() || (!workshop && go->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE))))
                 return Reject("resource_unavailable");
             if (Creature* creature = object->ToCreature(); creature && creature->IsAlive() &&
                 state.source.kind == SourceKind::Creature)
@@ -514,7 +521,7 @@ namespace
             state.sourceCosts.clear();
             state.planDue = state.sitesDue = true;
             if (state.source.kind == SourceKind::Survey)
-                state.visited.insert(CompanionFarm::SurveyCell(state.source.x, state.source.y));
+                CompanionFarm::BlockSurveyNeighborhood(state.sites, state.visited, state.source.x, state.source.y);
             ClearFarmTarget(botAI, state);
             ObserveCompanionFarming(botAI, state.revision, reason);
             return true;
@@ -526,11 +533,10 @@ namespace
             state.source = source;
             state.selected = true;
             state.target = guid;
-            state.closest = std::numeric_limits<float>::max();
-            state.progressX = bot->GetPositionX();
-            state.progressY = bot->GetPositionY();
-            state.progressZ = bot->GetPositionZ();
-            state.events.RescheduleEvent(Progress, Milliseconds(30000));
+            state.route = {};
+            state.route.Observe(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
+                bot->GetDistance(source.x, source.y, source.z));
+            state.events.RescheduleEvent(Progress, Milliseconds(CompanionFarm::RouteProgress::Timeout));
             float distance = bot->GetDistance(source.x, source.y, source.z);
             uint32 deadline = uint32(std::clamp(180.0f + distance / 2.0f, 300.0f, 3600.0f) * 1000.0f);
             state.events.RescheduleEvent(Expired, Milliseconds(deadline));
@@ -539,15 +545,8 @@ namespace
         bool Travel(char const* status)
         {
             float distance = bot->GetDistance(state.source.x, state.source.y, state.source.z);
-            if (distance + 2.0f < state.closest ||
-                bot->GetExactDist(state.progressX, state.progressY, state.progressZ) > 10.0f)
-            {
-                state.closest = distance;
-                state.progressX = bot->GetPositionX();
-                state.progressY = bot->GetPositionY();
-                state.progressZ = bot->GetPositionZ();
-                state.events.RescheduleEvent(Progress, Milliseconds(30000));
-            }
+            if (state.route.Observe(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), distance))
+                state.events.RescheduleEvent(Progress, Milliseconds(CompanionFarm::RouteProgress::Timeout));
             ObserveCompanionFarming(botAI, state.revision, status);
             if (!MoveFarTo(WorldPosition(assignment.map, state.source.x, state.source.y, state.source.z), false) &&
                 !bot->isMoving() && !IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL))
@@ -663,10 +662,13 @@ namespace
         {
             state.sites.clear();
             for (auto const& source : state.sources)
-                if (uint32 tier = Tier(source))
+            {
+                uint32 tier = state.rejected.count(source.Key()) ? 0 : Tier(source);
+                if (tier || source.kind == SourceKind::Deposit)
                     state.sites.push_back({source.Key(), source.zone,
                         source.kind == SourceKind::Creature ? state.plan.skill : source.skill, tier,
                         source.x, source.y, source.z});
+            }
             state.sitesDue = false;
         }
 
@@ -822,9 +824,10 @@ namespace
             if (region.zone != state.region.zone || region.skill != state.region.skill)
             {
                 state.trackingDue = true;
-                LOG_INFO("playerbots.companion", "[FarmPlan] {} region={} skill={} value={} maximum={} areas={} tier={}",
+                LOG_INFO("playerbots.companion", "[FarmPlan] {} region={} skill={} value={} maximum={} areas={} opportunities={} tier={} cost={}",
                     bot->GetName(), region.zone, region.skill, bot->GetPureSkillValue(region.skill),
-                    bot->GetPureMaxSkillValue(region.skill), region.coverage, region.tier);
+                    bot->GetPureMaxSkillValue(region.skill), region.coverage, region.opportunities,
+                    region.tier, region.cost);
             }
             state.region = region;
             auto const& site = remaining[next];
@@ -1314,7 +1317,7 @@ void UpdateCompanionFarming(PlayerbotAI* ai, uint32_t elapsed)
             }
             state.rejected.insert(state.source.Key());
             if (state.source.kind == SourceKind::Survey)
-                state.visited.insert(CompanionFarm::SurveyCell(state.source.x, state.source.y));
+                CompanionFarm::BlockSurveyNeighborhood(state.sites, state.visited, state.source.x, state.source.y);
             ClearFarmTarget(ai, state);
             ObserveCompanionFarming(ai, state.revision, "resource_unreachable_or_timed_out");
         }

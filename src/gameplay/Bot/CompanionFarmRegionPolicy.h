@@ -25,6 +25,7 @@ namespace CompanionFarm
     {
         uint32_t zone = 0, skill = 0, tier = 0, coverage = 0;
         float cost = std::numeric_limits<float>::max();
+        uint32_t opportunities = 0;
     };
 
     inline uint64_t SurveyCell(float x, float y)
@@ -49,16 +50,23 @@ namespace CompanionFarm
         {
             uint32_t tier = 0;
             float nearest = std::numeric_limits<float>::max();
-            std::set<uint64_t> cells;
+            std::set<uint64_t> cells, opportunities;
         };
         std::map<std::pair<uint32_t, uint32_t>, Coverage> regions;
         for (auto const& site : sites)
         {
-            if (!site.zone || !site.skill || !site.tier)
+            if (!site.zone || !site.skill)
                 continue;
             auto& region = regions[{site.zone, site.skill}];
+            region.opportunities.insert(SurveyCell(site.x, site.y));
             if (site.tier > region.tier)
-                region = Coverage{site.tier};
+            {
+                region.tier = site.tier;
+                region.cells.clear();
+                region.nearest = std::numeric_limits<float>::max();
+            }
+            if (!site.tier)
+                continue;
             if (site.tier != region.tier)
                 continue;
             region.cells.insert(SurveyCell(site.x, site.y));
@@ -67,13 +75,20 @@ namespace CompanionFarm
         Region best;
         for (auto const& [key, region] : regions)
         {
-            // Distinct survey areas matter; hundreds of mutually exclusive pooled spawns do not.
-            float density = std::sqrt(float(std::min<size_t>(region.cells.size(), 32)));
-            float cost = (region.nearest + 1200.0f) / density;
+            if (!region.tier || region.cells.empty())
+                continue;
+            // Amortize relocation over a work batch, then prefer regions rich in the needed material.
+            // Tier-zero sites describe other usable nodes; duplicates in one survey cell add no density.
+            float coverage = float(region.cells.size());
+            float usefulShare = coverage / float(region.opportunities.size());
+            float visits = std::min(coverage, 10.0f);
+            float density = std::sqrt(std::min(coverage, 256.0f)) * usefulShare;
+            float cost = (region.nearest / visits + 1200.0f) / density;
             if (key.first == current)
-                cost *= 0.8f;
+                cost *= 0.95f;
             if (region.tier > best.tier || (region.tier == best.tier && cost < best.cost))
-                best = {key.first, key.second, region.tier, uint32_t(region.cells.size()), cost};
+                best = {key.first, key.second, region.tier, uint32_t(region.cells.size()), cost,
+                    uint32_t(region.opportunities.size())};
         }
         return best;
     }
@@ -97,6 +112,15 @@ namespace CompanionFarm
             }
         }
         return best;
+    }
+
+    inline void BlockSurveyNeighborhood(std::vector<Site> const& sites, std::set<uint64_t>& visited,
+        float x, float y)
+    {
+        visited.insert(SurveyCell(x, y));
+        for (auto const& site : sites)
+            if (std::hypot(site.x - x, site.y - y) <= 192.0f)
+                visited.insert(SurveyCell(site.x, site.y));
     }
 
     inline bool WorkBudget(uint32_t products, uint32_t actions, uint32_t secondary, bool primary)

@@ -163,6 +163,10 @@ bool NewRpgBaseAction::MoveFarTo(WorldPosition dest, bool teleportRecovery)
         }
     }
 
+    // Independent farming rejects an unroutable site instead of wandering between random stepping stones.
+    if (!teleportRecovery)
+        return false;
+
     // Fallback: mmap couldn't route to the destination. Sample the
     // forward cone for a reachable stepping stone so the bot keeps
     // moving and can try again from a new vantage point. Cap at 2

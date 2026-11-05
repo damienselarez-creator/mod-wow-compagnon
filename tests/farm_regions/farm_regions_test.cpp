@@ -33,6 +33,29 @@ int main()
         visited.insert(SurveyCell(site.x, site.y));
     assert(NextSurvey(sites, region, visited, 0, 0) == sites.size());
     assert(ChooseRegion({}, 0, 0, 0).skill == 0);
+
+    // Real 2026-11-05 profile: 55 useful copper areas / 83 usable areas locally,
+    // versus 102 / 102 in the earlier region. Relocation is justified for a ten-craft project.
+    std::vector<Site> copper;
+    for (uint32_t index = 0; index < 83; ++index)
+        copper.push_back({index + 1, 130, 186, index < 55 ? 3u : 0u,
+            173.0f + float(index) * 96.0f, 0, 0});
+    for (uint32_t index = 0; index < 102; ++index)
+        copper.push_back({index + 100, 85, 186, 3, 2115.0f + float(index) * 96.0f, 500, 0});
+    auto copperRegion = ChooseRegion(copper, 0, 0, 130);
+    assert(copperRegion.zone == 85 && copperRegion.coverage == 102 && copperRegion.opportunities == 102);
+    for (uint32_t index = 0; index < 1000; ++index)
+        copper.push_back({index + 10000, 130, 186, 3, 173, 0, 0});
+    assert(ChooseRegion(copper, 0, 0, 130).zone == 85);
+    for (auto& site : copper)
+        if (site.zone == 85)
+            site.x += 100000; // A substantially remote region must not win on richness alone.
+    assert(ChooseRegion(copper, 0, 0, 130).zone == 130);
+    std::set<uint64_t> blocked;
+    BlockSurveyNeighborhood({{1, 85, 186, 3, 0, 0, 0}, {2, 85, 186, 3, 100, 0, 0},
+        {3, 85, 186, 3, 500, 0, 0}}, blocked, 0, 0);
+    assert(blocked.count(SurveyCell(0, 0)) && blocked.count(SurveyCell(100, 0)));
+    assert(!blocked.count(SurveyCell(500, 0)));
     assert(SurveyCell(-1, -1) != SurveyCell(1, 1));
 
     assert(!DefensiveAttack(true, false, false)); // No proactive attacks for experience or materials.

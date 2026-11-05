@@ -2,6 +2,7 @@
 #include "CompanionFarmObserver.h"
 #include "CompanionGoalStore.h"
 #include "CompanionFarmRegionPolicy.h"
+#include "CompanionFarmTravelPolicy.h"
 #include "CompanionFarmProjectPolicy.h"
 #include "CompanionLootSources.h"
 #include "CompanionProfessions.h"

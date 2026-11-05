@@ -52,6 +52,14 @@ namespace
 
     char const* Activity(std::string const& status)
     {
+        if (status == "travelling_to_workshop")
+            return "Trajet vers un atelier pour transformer ou fabriquer";
+        if (status == "scouting_profession_region" || status == "profession_region_selected")
+            return "Trajet vers la region choisie pour les composants du projet";
+        if (status == "resource_route_unavailable")
+            return "Trajet impraticable : choix d'une autre destination";
+        if (status == "resource_unsafe_or_invisible")
+            return "Destination dangereuse ou inaccessible : nouvelle piste";
         if (status == "craft_requested")
             return "Fabrication en cours";
         if (status == "craft_confirmed")
