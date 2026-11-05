@@ -562,7 +562,8 @@ namespace
     class BankOperation : public PlayerbotOperation
     {
     public:
-        BankOperation(ObjectGuid character, ObjectGuid owner, ObjectGuid bank, bool depositOnly, uint64 farmRevision = 0,
+        BankOperation(ObjectGuid character, ObjectGuid owner, ObjectGuid bank, bool depositOnly,
+            uint64 farmRevision = 0,
             std::map<uint32, uint32> reserved = {})
             : _character(character), _owner(owner), _bank(bank), _depositOnly(depositOnly),
                 _farmRevision(farmRevision), _reserved(std::move(reserved)) { }
