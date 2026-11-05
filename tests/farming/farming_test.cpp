@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cassert>
 #include <chrono>
+#include <deque>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -239,12 +240,25 @@ namespace
 struct Event { };
 bool CompanionGoalPermitted(PlayerbotAI*, CompanionGoals::Domain) { return true; }
 bool CompanionGoalAllowed(PlayerbotAI*, CompanionGoals::Domain) { return true; }
+std::deque<CompanionProfessionPlan> proposedPlans;
+std::vector<std::pair<uint32, uint32>> planRequests;
+void RestoreCompanionProfessionDefaults(PlayerbotAI*) { }
+CompanionProfessionPlan PlanCompanionProfession(PlayerbotAI*, std::set<uint32_t> const&,
+    uint32_t preferred, std::function<double(uint32_t)> const&, uint32_t quantity, bool progression)
+{
+    assert(progression && !proposedPlans.empty());
+    planRequests.emplace_back(preferred, quantity);
+    auto next = proposedPlans.front(); proposedPlans.pop_front();
+    return next;
+}
 struct FarmWorkFixture
 {
     PlayerbotAI* botAI;
     Player* bot;
     CompanionFarmingState& state;
 #include "work_finish.inc"
+    double SourceCost(uint32) { return 10; }
+#include "project_refresh.inc"
     struct Purchase { uint32 item = 0, slot = 0, batches = 0; } purchase;
     uint32 failures = 0;
     Purchase ChooseSupply(VendorItemData const*, Creature*) { return purchase; }
@@ -414,6 +428,25 @@ int main(int argc, char** argv)
     assert(!state.selected && GetCompanionFarmAssignment(&ai).harvested == 2);
 
     FarmWorkFixture work{&ai, &ai.bot, state};
+    CompanionProfessionPlan project;
+    project.root = 502; project.skill = 164; project.quantity = 7; project.missing[2770] = 5;
+    state.project = 502; state.batchRemaining = 7; state.planDue = true;
+    proposedPlans.push_back(project);
+    work.RefreshPlan();
+    assert(state.project == 502 && state.batchRemaining == 7 && state.materialTargets[2770] == 5);
+    assert(planRequests.back() == std::make_pair(502u, 7u));
+    project.root = 600;
+    proposedPlans.push_back(project);
+    project.quantity = 10;
+    proposedPlans.push_back(project);
+    state.planDue = true;
+    work.RefreshPlan();
+    assert(state.project == 600 && state.batchRemaining == 10 && state.plan.quantity == 10);
+    assert(planRequests.back() == std::make_pair(0u, 10u)); // A new recipe starts a fresh batch.
+    proposedPlans.push_back({}); proposedPlans.push_back({}); state.planDue = true;
+    work.RefreshPlan();
+    assert(!state.project && !state.batchRemaining);
+
     ai.bot.spells.insert(2580);
     state.trackingDue = true;
     state.region.skill = state.source.skill = SKILL_MINING;
