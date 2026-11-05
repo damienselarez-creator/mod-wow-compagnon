@@ -5,6 +5,10 @@
 int main()
 {
     using namespace CompanionFarm;
+    assert(PeacefulTerritory(0, 4) && PeacefulTerritory(4, 4));
+    assert(!PeacefulTerritory(2, 4));
+    assert(PeacefulTerritory(2, 2) && !PeacefulTerritory(4, 2));
+    assert(PeacefulTerritory(6, 4) && PeacefulTerritory(6, 2));
     assert(GatheringTier(false, 7, 75, 1) == 2); // Copper for an apprentice, regardless of character level.
     assert(GatheringTier(true, 7, 75, 65) == 0); // Tin is still inaccessible.
     assert(GatheringTier(false, 101, 150, 1) == 0); // Grey copper gives no gathering progression.

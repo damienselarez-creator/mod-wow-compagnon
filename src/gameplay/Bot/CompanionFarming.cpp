@@ -2,6 +2,7 @@
  * WoW Compagnon, GNU GPL v2 or later. See the preserved component author notices.
  */
 #include "CompanionFarming.h"
+#include "DBCEnums.h"
 #include "CompanionErrands.h"
 #include "CompanionGoals.h"
 #include "CompanionLootSources.h"
@@ -715,6 +716,14 @@ namespace
             state.sitesDue = false;
         }
 
+        bool AreaAllowed(uint32 zone)
+        {
+            auto const* area = sAreaTableStore.LookupEntry(zone);
+            uint32 ownTeam = bot->GetTeamId() == TEAM_HORDE ? AREATEAM_HORDE : AREATEAM_ALLY;
+            return area && area->area_level <= int32(bot->GetLevel()) &&
+                CompanionFarm::PeacefulTerritory(area->team, ownTeam);
+        }
+
         void Index()
         {
             state.sources.clear();
@@ -735,18 +744,22 @@ namespace
                     FarmSource source{SourceKind::Deposit, uint32(spawn), object->GetLootId(), 0,
                         data.posX, data.posY, data.posZ, skill, required};
                     source.zone = bot->GetMap()->GetZoneId(bot->GetPhaseMask(), source.x, source.y, source.z);
-                    auto const* area = sAreaTableStore.LookupEntry(source.zone);
-                    if (!area || area->area_level > int32(bot->GetLevel()))
+                    if (!AreaAllowed(source.zone))
                         continue;
                     state.sources.push_back(source);
 
                 }
                 else if (state.facilities.size() < 4096 &&
                     (object->type == GAMEOBJECT_TYPE_SPELL_FOCUS || object->type == GAMEOBJECT_TYPE_GUILD_BANK))
+                {
+                    uint32 zone = bot->GetMap()->GetZoneId(bot->GetPhaseMask(), data.posX, data.posY, data.posZ);
+                    if (!AreaAllowed(zone))
+                        continue;
                     state.facilities.push_back({object->type == GAMEOBJECT_TYPE_GUILD_BANK ?
                         SourceKind::Bank : SourceKind::Workshop, uint32(spawn), 0, 0,
                         data.posX, data.posY, data.posZ, 0, object->type == GAMEOBJECT_TYPE_SPELL_FOCUS ?
                         object->spellFocus.focusId : 0});
+                }
             }
             for (auto const& [spawn, data] : sObjectMgr->GetAllCreatureData())
             {
@@ -761,8 +774,12 @@ namespace
                 {
                     FarmSource vendor{SourceKind::Vendor, uint32(spawn), 0, 0,
                         data.posX, data.posY, data.posZ};
-                    vendor.entry = data.id;
-                    state.facilities.push_back(vendor);
+                    vendor.zone = bot->GetMap()->GetZoneId(bot->GetPhaseMask(), vendor.x, vendor.y, vendor.z);
+                    if (AreaAllowed(vendor.zone))
+                    {
+                        vendor.entry = data.id;
+                        state.facilities.push_back(vendor);
+                    }
                 }
                 if (friendly || info->rank || !info->maxlevel || info->maxlevel > bot->GetLevel() ||
                     (!info->lootid && !info->SkinLootId) || state.sources.size() >= 65536)
@@ -771,8 +788,7 @@ namespace
                     data.posX, data.posY, data.posZ, info->GetRequiredLootSkill(),
                     CompanionFarm::CorpseSkillRequirement(info->maxlevel), info->maxlevel};
                 source.zone = bot->GetMap()->GetZoneId(bot->GetPhaseMask(), source.x, source.y, source.z);
-                auto const* area = sAreaTableStore.LookupEntry(source.zone);
-                if (!area || area->area_level > int32(bot->GetLevel()))
+                if (!AreaAllowed(source.zone))
                     continue;
                 source.entry = data.id;
                 source.creatureType = info->type;

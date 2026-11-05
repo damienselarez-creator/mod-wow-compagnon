@@ -34,6 +34,11 @@ namespace CompanionFarm
             uint32_t(int32_t(std::floor(y / 96.0f)));
     }
 
+    inline bool PeacefulTerritory(uint32_t areaTeamMask, uint32_t ownTeamMask)
+    {
+        return !areaTeamMask || (areaTeamMask & ownTeamMask);
+    }
+
     // Native gathering thresholds: red, yellow +25, green +50, grey +100.
     inline uint32_t GatheringTier(bool needed, uint32_t value, uint32_t maximum, uint32_t required)
     {
