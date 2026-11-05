@@ -12,7 +12,7 @@ using BotCheatMask = uint32_t;
 constexpr uint32 SEC_GAMEMASTER = 2;
 struct Config
 {
-    uint32 selfBotLevel = 2;
+    int32_t selfBotLevel = 2;
     BotCheatMask botCheatMask = 1;
 } sPlayerbotAIConfig;
 constexpr int BOT_STATE_NON_COMBAT = 1, BOT_STATE_COMBAT = 0;
@@ -183,6 +183,8 @@ int main()
         assert(!command("start") && !player.ai);
         *value = false;
     }
+    sPlayerbotAIConfig.selfBotLevel = -1;
+    assert(command("start") && !player.ai);
     sPlayerbotAIConfig.selfBotLevel = 0;
     assert(command("start") && !player.ai);
     sPlayerbotAIConfig.selfBotLevel = 1;
@@ -239,5 +241,11 @@ int main()
     assert(ordinary->HasCheat(1) && ordinary->HasCheat(2));
     assert(command("stop") && player.ai == ordinary);
     delete ordinary;
+    sPlayerbotAIConfig.selfBotLevel = 1;
+    player.session.security = SEC_GAMEMASTER;
+    assert(command("start") && player.ai && starts == 3);
+    assert(command("stop") && !player.ai);
+    ChatHandler console(nullptr);
+    assert(!HandleCompanionFarmObserverCommand(&console, "start"));
     return 0;
 }

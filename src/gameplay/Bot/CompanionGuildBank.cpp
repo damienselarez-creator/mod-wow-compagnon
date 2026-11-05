@@ -586,7 +586,7 @@ namespace
             bool observer = IsCompanionFarmObserver(ai);
             bool independent = ai && IsCompanionFarming(ai);
             if (_farmRevision && (!independent || GetCompanionFarmAssignment(ai).revision != _farmRevision))
-                return blocked("farm_assignment_changed");
+                return false; // A stale operation must not finish or observe the replacement assignment.
             if (!enabled.load() || !ai || !CompanionGoalAllowed(ai, CompanionGoals::Domain::Guild) ||
                 !master || !player->IsInWorld() ||
                 ai->GetMaster() != master || !IsCompanionInventoryManaged(ai) ||

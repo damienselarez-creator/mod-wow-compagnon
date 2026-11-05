@@ -168,12 +168,15 @@ void ObserveCompanionFarming(PlayerbotAI* ai, uint64_t revision, std::string con
     if (IsCompanionFarmObserver(ai))
     {
         auto& current = ai->farmObserver.assignment;
-        if (current.revision != revision)
+        if (current.revision != revision || (current.status == status && !harvested &&
+            (!destinationZone || destinationZone == current.destinationZone)))
             return;
         current.status = status;
         if (destinationZone)
             current.destinationZone = destinationZone;
         current.harvested = uint32_t(std::min<uint64_t>(UINT32_MAX, uint64_t(current.harvested) + harvested));
+        LOG_INFO("playerbots.companion", "[FarmObserver] {} status={} harvested={}",
+            ai->GetBot()->GetName(), status, current.harvested);
         return;
     }
     auto* book = ai ? Find(ai->GetBot()) : nullptr;

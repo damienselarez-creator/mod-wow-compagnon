@@ -299,12 +299,13 @@ struct FarmWorkFixture
 #include "tracking.inc"
 };
 struct Enabled { bool load() const { return true; } } enabled;
+int bankBlockedReports = 0;
 bool BankAccess(PlayerbotAI* ai, uint64 _farmRevision)
 {
     Player* player = ai->GetBot();
     Player* master = ai->GetMaster();
     ObjectGuid _bank{9};
-    auto blocked = [](char const*) { return false; };
+    auto blocked = [](char const*) { ++bankBlockedReports; return false; };
 #include "bank_access.inc"
     return true;
 }
@@ -374,7 +375,9 @@ int main(int argc, char** argv)
     assert(!BankAccess(&observer, firstRevision));
     observer.bot.canUseBank = true;
     observer.farmObserver.assignment.revision = uint64(11) << 32;
+    int blockedBefore = bankBlockedReports;
     assert(!BankAccess(&observer, firstRevision));
+    assert(bankBlockedReports == blockedBefore); // Do not finish or observe a replacement assignment.
     observer.farmObserver.active = false;
     assert(!IsCompanionInventoryManaged(&observer) && !FarmOwner(&observer));
     assert(GetCompanionFarmAssignment(&observer).mode == Mode::Follow);

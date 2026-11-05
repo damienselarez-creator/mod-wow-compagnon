@@ -74,6 +74,14 @@ namespace
             return "Fabrication non realisee : reevaluation du projet";
         if (status == "awaiting_safe_start")
             return "En attente d'une situation sure";
+        if (status == "bags_full")
+            return "Sacs pleins : rangement ou vente necessaire";
+        if (status == "no_useful_profession_region")
+            return "Aucune region ou recette adaptee accessible sur cette carte";
+        if (status == "assignment_map_changed")
+            return "Carte changee : arretez puis relancez le test ici";
+        if (status == "gathering_deferred_or_forbidden")
+            return "Travail suspendu par une consigne de metier";
         return "Recherche d'une ressource ou d'une etape de travail realisable";
     }
 
@@ -159,7 +167,7 @@ bool HandleCompanionFarmObserverCommand(ChatHandler* handler, char const* args)
         handler->SendSysMessage("[Farming] Desactivez d'abord le pilotage actuel : .playerbots bot self");
         return true;
     }
-    if (!sPlayerbotAIConfig.selfBotLevel ||
+    if (sPlayerbotAIConfig.selfBotLevel < 1 ||
         (sPlayerbotAIConfig.selfBotLevel == 1 && player->GetSession()->GetSecurity() < SEC_GAMEMASTER))
     {
         handler->SendSysMessage("[Farming] Le reglage SelfBotLevel n'autorise pas votre compte.");
