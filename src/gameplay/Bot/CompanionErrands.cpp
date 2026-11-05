@@ -2607,7 +2607,8 @@ bool PrepareCompanionInventory(PlayerbotAI* ai)
 bool CompanionInventoryStorageNeeded(PlayerbotAI* ai)
 {
     return ai && ai->companionErrands && IsCompanionInventoryManaged(ai) &&
-        InventoryCleanupStep(ai, HasCompanionSale(ai)) == CompanionInventory::Step::Deposit;
+        InventoryCleanupStep(ai, CompanionGoalAllowed(ai, GoalDomain::Maintenance) && HasCompanionSale(ai)) ==
+            CompanionInventory::Step::Deposit;
 }
 
 bool CompanionInventoryVendorUseful(PlayerbotAI* ai, uint32 entry, uint32 reserve)

@@ -16,7 +16,7 @@ using ObjectGuid = uint32;
 constexpr uint8 INVENTORY_SLOT_BAG_0 = 255, INVENTORY_SLOT_ITEM_START = 23, INVENTORY_SLOT_ITEM_END = 39;
 constexpr uint8 INVENTORY_SLOT_BAG_START = 19, INVENTORY_SLOT_BAG_END = 23;
 constexpr int EQUIP_ERR_OK = 0;
-enum class GoalDomain { Guild };
+enum class GoalDomain { Guild, Maintenance };
 struct ItemTemplate
 {
     uint32 ItemId = 1, maximum = 20, BagFamily = 0, Quality = 1, TotemCategory = 0;
@@ -170,7 +170,7 @@ struct CompanionErrandState
 struct PlayerbotAI
 {
     Player bot, master;
-    bool managed = true, surplus = false, guildAllowed = true;
+    bool managed = true, surplus = false, guildAllowed = true, maintenanceAllowed = true;
     std::shared_ptr<CompanionErrandState> companionErrands = std::make_shared<CompanionErrandState>();
     Player* GetBot()
     {
@@ -201,9 +201,9 @@ bool CompanionGuildBankEnabled()
 {
     return bankEnabled;
 }
-bool CompanionGoalAllowed(PlayerbotAI* ai, GoalDomain)
+bool CompanionGoalAllowed(PlayerbotAI* ai, GoalDomain domain)
 {
-    return ai->guildAllowed;
+    return domain == GoalDomain::Guild ? ai->guildAllowed : ai->maintenanceAllowed;
 }
 bool HasCompanionGuildDeposit(PlayerbotAI* ai)
 {
@@ -213,6 +213,7 @@ bool HasCompanionGuildDeposit(PlayerbotAI* ai)
 namespace
 {
 #include "workflow.inc"
+#include "storage_needed.inc"
 #include "stacks.inc"
 
 constexpr int ITEM_CLASS_TRADE_GOODS = 7, ITEM_CLASS_REAGENT = 5, ITEM_CLASS_RECIPE = 9, ITEM_CLASS_GEM = 3;
@@ -275,6 +276,10 @@ int main()
     assert(CompanionInventory::BuyBags(true, Step::Deposit));
     stock[3].sale = true;
     assert(HasCompanionSale(&ai));
+    assert(!CompanionInventoryStorageNeeded(&ai));
+    ai.maintenanceAllowed = false;
+    assert(CompanionInventoryStorageNeeded(&ai)); // Refusing sales does not forbid guild storage.
+    ai.maintenanceAllowed = true;
     ai.companionErrands->failedSales.insert(stock[3].guid);
     assert(!HasCompanionSale(&ai));
     FinishCompanionInventoryStorage(&ai, false);
