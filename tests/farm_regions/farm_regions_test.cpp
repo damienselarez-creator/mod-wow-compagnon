@@ -51,6 +51,19 @@ int main()
         if (site.zone == 85)
             site.x += 100000; // A substantially remote region must not win on richness alone.
     assert(ChooseRegion(copper, 0, 0, 130).zone == 130);
+    std::vector<Site> basin;
+    for (uint32_t index = 0; index < 49; ++index)
+        basin.push_back({index + 1, 215, 186, 3, 500.0f + index * 100.0f, 0, 0});
+    for (uint32_t index = 0; index < 178; ++index)
+        basin.push_back({index + 1000, 17, 186, index < 123 ? 3u : 0u,
+            200.0f + index * 100.0f, 500, 0});
+    assert(ChooseRegion(basin, 0, 0, 17, {215, 215, 215}).zone == 215);
+    assert(ChooseRegion(basin, 0, 0, 17, {17, 215, 215}).zone == 215);
+    for (auto& site : basin)
+        if (site.zone == 215)
+            site.tier = 0;
+    assert(ChooseRegion(basin, 0, 0, 215, {215, 215, 215}).zone == 17);
+
     std::set<uint64_t> blocked;
     BlockSurveyNeighborhood({{1, 85, 186, 3, 0, 0, 0}, {2, 85, 186, 3, 100, 0, 0},
         {3, 85, 186, 3, 500, 0, 0}}, blocked, 0, 0);

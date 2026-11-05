@@ -44,7 +44,13 @@ namespace CompanionFarm
         return value < maximum && value < required + 100 ? 2 : 0;
     }
 
-    inline Region ChooseRegion(std::vector<Site> const& sites, float x, float y, uint32_t current)
+    struct Territory
+    {
+        uint32_t current = 0, home = 0, origin = 0;
+    };
+
+    inline Region ChooseRegion(std::vector<Site> const& sites, float x, float y, uint32_t current,
+        Territory const& territory = {})
     {
         struct Coverage
         {
@@ -73,6 +79,8 @@ namespace CompanionFarm
             region.nearest = std::min(region.nearest, std::hypot(site.x - x, site.y - y));
         }
         Region best;
+        std::vector<Region> candidates;
+        std::map<uint32_t, float> nearbyShare;
         for (auto const& [key, region] : regions)
         {
             if (!region.tier || region.cells.empty())
@@ -82,13 +90,31 @@ namespace CompanionFarm
             float coverage = float(region.cells.size());
             float usefulShare = coverage / float(region.opportunities.size());
             float visits = std::min(coverage, 10.0f);
-            float density = std::sqrt(std::min(coverage, 256.0f)) * usefulShare;
+            float density = std::sqrt(std::min(coverage, 10.0f)) * usefulShare;
             float cost = (region.nearest / visits + 1200.0f) / density;
             if (key.first == current)
                 cost *= 0.95f;
+            Region candidate{key.first, key.second, region.tier, uint32_t(region.cells.size()), cost,
+                uint32_t(region.opportunities.size())};
+            candidates.push_back(candidate);
+            if (region.nearest <= 3000 || key.first == territory.home || key.first == territory.origin)
+                nearbyShare[region.tier] = std::max(nearbyShare[region.tier], usefulShare);
             if (region.tier > best.tier || (region.tier == best.tier && cost < best.cost))
-                best = {key.first, key.second, region.tier, uint32_t(region.cells.size()), cost,
-                    uint32_t(region.opportunities.size())};
+                best = candidate;
+        }
+        // A large province is not a better working territory merely because it has more total spawns.
+        // Keep a suitable home/current/origin territory; migrate for an actual resource or rank mismatch.
+        for (uint32_t anchor : {territory.home, territory.current, territory.origin})
+        {
+            Region anchored;
+            for (auto const& candidate : candidates)
+                if (anchor && candidate.zone == anchor && candidate.tier == best.tier &&
+                    candidate.coverage >= std::min(3u, best.coverage) &&
+                    float(candidate.coverage) / float(candidate.opportunities) >= nearbyShare[best.tier] * 0.85f &&
+                    candidate.cost < anchored.cost)
+                    anchored = candidate;
+            if (anchored.zone)
+                return anchored;
         }
         return best;
     }

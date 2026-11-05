@@ -57,7 +57,12 @@ struct EventMap
         return 0;
     }
 };
-struct Map { bool dungeon = false; bool IsDungeon() const { return dungeon; } } maps[2];
+struct Map
+{
+    bool dungeon = false;
+    bool IsDungeon() const { return dungeon; }
+    uint32 GetZoneId(uint32, float, float, float) const { return 215; }
+} maps[2];
 struct Session
 {
     bool logout = false;
@@ -142,6 +147,8 @@ struct Player : Unit
     Group* group = nullptr;
     Motion motion;
     uint32 map = 0, zone = 85, phase = 1;
+    uint32 m_homebindMapId = UINT32_MAX;
+    float m_homebindX = 0, m_homebindY = 0, m_homebindZ = 0;
     float x = 50, y = 60, z = 10;
     bool world = true, alive = true, combat = false, teleport = false, taxi = false, skin = false;
     bool moving = false, canUseBank = true, canUseVendor = true, purchaseSucceeds = true;
@@ -174,6 +181,7 @@ struct Player : Unit
     std::string GetName() const { return "any-companion"; }
     bool HasSkill(int skill) const { return skill == SKILL_SKINNING && skin; }
     uint32 GetPureSkillValue(uint32 skill) { return skills[skill]; }
+    uint32 GetPureMaxSkillValue(uint32) const { return 150; }
     uint32 GetGuildId() const { return guild; }
     uint32 GetMoney() const { return 1000; }
     uint32 GetSkillValue(uint32 skill) { return skills[skill]; }
@@ -339,6 +347,19 @@ struct FarmWorkFixture
     bool Reject(char const*) { ++failures; return true; }
 #include "supply_buy.inc"
 #include "tracking.inc"
+};
+struct FarmSurveyFixture
+{
+    PlayerbotAI* botAI;
+    Player* bot;
+    CompanionFarmingState& state;
+    CompanionFarm::Assignment assignment;
+    void Start(FarmSource const& source)
+    {
+        state.source = source;
+        state.selected = true;
+    }
+#include "territory_selection.inc"
 };
 struct Enabled { bool load() const { return true; } } enabled;
 int bankBlockedReports = 0;
@@ -742,6 +763,34 @@ int main(int argc, char** argv)
     UpdateCompanionFarming(&relocated, 1000);
     assert(!relocated.runtime->selected && !relocated.runtime->indexed && relocated.runtime->region.zone == 0);
     assert(GetCompanionFarmAssignment(&relocated).status == "farm_position_changed");
+
+    PlayerbotAI territorial;
+    territorial.runtime = std::make_shared<CompanionFarmingState>();
+    auto& territory = *territorial.runtime;
+    territorial.bot.zone = 17;
+    territorial.bot.m_homebindMapId = 0;
+    territory.originZone = 215;
+    for (uint32 index = 0; index < 20; ++index)
+    {
+        FarmSource source{SourceKind::Deposit, index + 1, 99, 0, float(index) * 100, 0, 0, 186, 1};
+        source.zone = index < 5 ? 215 : 17;
+        territory.sources.push_back(source);
+        territory.sites.push_back({source.Key(), source.zone, 186, 3, source.x, source.y, source.z});
+    }
+    FarmSurveyFixture geography{&territorial, &territorial.bot, territory};
+    assert(geography.SelectSurvey());
+    assert(territory.region.zone == 215 && territory.source.zone == 215);
+    for (auto const& site : territory.sites)
+        if (site.zone == 215)
+            territory.visited.insert(SurveyCell(site.x, site.y));
+    territory.selected = false;
+    assert(!geography.SelectSurvey());
+    assert(territory.region.zone == 215 && territory.territoryExhausted && !territory.selected);
+    for (auto& site : territory.sites)
+        if (site.zone == 215)
+            site.tier = 0; // A newly required component genuinely absent at home permits migration.
+    assert(geography.SelectSurvey());
+    assert(territory.region.zone == 17 && territory.source.zone == 17 && territory.awayForResources);
 
     std::cout << "PASS: actual assignment persistence, safe start, independent work, native loot confirmation and recall\n";
 }

@@ -136,7 +136,10 @@ struct CompanionFarmingState
     EventMap events;
     bool ready = true;
     uint64 revision = UINT64_MAX;
-    bool indexed = false, sitesDue = true, suppliesAllowed = false;
+    bool indexed = false, sitesDue = true, suppliesAllowed = false, territoryExhausted = false;
+    bool awayForResources = false;
+    uint32 originZone = 0;
+    float originX = 0, originY = 0;
     uint32 project = 0, reserve = 0, trackingSpell = 0, observedMoney = 0;
     uint32 batchRemaining = 0, completedBatches = 0;
     std::map<uint32, uint32> materialTargets;
@@ -352,7 +355,8 @@ namespace
                     ClearFarmTarget(botAI, state);
                     return true;
                 }
-                return Travel("scouting_profession_region");
+                return Travel(state.awayForResources ? "travelling_for_required_resources" :
+                    "scouting_local_territory");
             }
             if (state.source.kind == SourceKind::Workshop && botAI->CanCastSpell(state.craftSpell, bot))
                 return CastWork();
@@ -575,9 +579,15 @@ namespace
                     return Wait("bags_full", "Mes sacs sont pleins, je ne peux plus recolter pour le moment.",
                         "My bags are full; I cannot gather more for now.");
                 if (!SelectDefenceLoot() && !SelectVisible() && !SelectHunt() && !SelectSurvey())
+                {
+                    if (state.territoryExhausted)
+                        return Wait("local_resources_temporarily_unavailable",
+                            "Je reste dans mon secteur de travail et reverifie les ressources accessibles.",
+                            "I am staying in my working territory and checking accessible resources again.");
                     return Wait("no_useful_profession_region", "Je n'ai pas de ressource adaptee a chercher ici. "
                         "Je garde mes materiaux pour mon artisanat.",
                         "I have no suitable resource to seek here. I am keeping my materials for crafting.");
+                }
             }
             else if (state.source.kind == SourceKind::Survey)
             {
@@ -696,7 +706,7 @@ namespace
             state.sites.clear();
             for (auto const& source : state.sources)
             {
-                uint32 tier = state.rejected.count(source.Key()) ? 0 : Tier(source);
+                uint32 tier = Tier(source);
                 if (tier || source.kind == SourceKind::Deposit)
                     state.sites.push_back({source.Key(), source.zone,
                         source.kind == SourceKind::Creature ? state.plan.skill : source.skill, tier,
@@ -846,14 +856,18 @@ namespace
         {
             std::vector<CompanionFarm::Site> remaining;
             for (auto const& site : state.sites)
-                if (!state.visited.count(CompanionFarm::SurveyCell(site.x, site.y)))
+                if (!state.visited.count(CompanionFarm::SurveyCell(site.x, site.y)) &&
+                    !state.rejected.count(site.key))
                     remaining.push_back(site);
-            auto region = CompanionFarm::ChooseRegion(remaining, bot->GetPositionX(), bot->GetPositionY(),
-                state.region.zone);
+            uint32 home = 0;
+            if (bot->m_homebindMapId == assignment.map &&
+                std::hypot(bot->m_homebindX - state.originX, bot->m_homebindY - state.originY) <= 5000)
+                home = bot->GetMap()->GetZoneId(bot->GetPhaseMask(), bot->m_homebindX,
+                    bot->m_homebindY, bot->m_homebindZ);
+            auto region = CompanionFarm::ChooseRegion(state.sites, bot->GetPositionX(), bot->GetPositionY(),
+                state.region.zone, {bot->GetZoneId(), home, state.originZone});
             size_t next = CompanionFarm::NextSurvey(remaining, region, state.visited,
                 bot->GetPositionX(), bot->GetPositionY());
-            if (next == remaining.size())
-                return false;
             if (region.zone != state.region.zone || region.skill != state.region.skill)
             {
                 state.trackingDue = true;
@@ -864,6 +878,13 @@ namespace
                     region.tier, region.cost);
             }
             state.region = region;
+            state.awayForResources = region.zone != state.originZone && region.zone != home;
+            state.territoryExhausted = region.zone && next == remaining.size();
+            if (next == remaining.size())
+            {
+                state.events.RescheduleEvent(Decision, Milliseconds(5000));
+                return false;
+            }
             auto const& site = remaining[next];
             auto found = std::find_if(state.sources.begin(), state.sources.end(),
                 [&site](FarmSource const& source) { return source.Key() == site.key; });
@@ -1299,7 +1320,15 @@ void UpdateCompanionFarming(PlayerbotAI* ai, uint32_t elapsed)
     if (!stored)
         stored = std::make_shared<CompanionFarmingState>();
     auto& state = *stored;
-    if (state.position.Observe(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), elapsed))
+    bool firstPosition = !state.position.ready;
+    bool relocated = state.position.Observe(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), elapsed);
+    if (firstPosition || relocated)
+    {
+        state.originZone = bot->GetZoneId();
+        state.originX = bot->GetPositionX();
+        state.originY = bot->GetPositionY();
+    }
+    if (relocated)
     {
         ClearFarmTarget(ai, state);
         state.indexed = false;

@@ -52,6 +52,12 @@ namespace
 
     char const* Activity(std::string const& status)
     {
+        if (status == "scouting_local_territory")
+            return "Recherche des composants dans mon secteur de travail";
+        if (status == "travelling_for_required_resources")
+            return "Trajet vers un autre secteur adapte aux composants necessaires";
+        if (status == "local_resources_temporarily_unavailable")
+            return "Ressources locales temporairement indisponibles : je reste dans mon secteur de travail";
         if (status == "movement_temporarily_blocked")
             return "Deplacement temporairement empeche";
         if (status == "route_retry_pending")
