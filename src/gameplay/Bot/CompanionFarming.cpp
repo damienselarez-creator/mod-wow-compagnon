@@ -849,7 +849,8 @@ namespace
             if (region.zone != state.region.zone || region.skill != state.region.skill)
             {
                 state.trackingDue = true;
-                LOG_INFO("playerbots.companion", "[FarmPlan] {} region={} skill={} value={} maximum={} areas={} opportunities={} tier={} cost={}",
+                LOG_INFO("playerbots.companion",
+                    "[FarmPlan] {} region={} skill={} value={} maximum={} areas={} opportunities={} tier={} cost={}",
                     bot->GetName(), region.zone, region.skill, bot->GetPureSkillValue(region.skill),
                     bot->GetPureMaxSkillValue(region.skill), region.coverage, region.opportunities,
                     region.tier, region.cost);
