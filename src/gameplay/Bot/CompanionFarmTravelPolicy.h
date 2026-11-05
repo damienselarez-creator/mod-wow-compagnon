@@ -7,12 +7,40 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstddef>
 #include <limits>
 #include <set>
 #include <tuple>
 
 namespace CompanionFarm
 {
+    template<class Points>
+    bool NextRouteStep(Points const& points, float maximum, typename Points::value_type& next)
+    {
+        if (points.size() < 2 || !std::isfinite(maximum) || maximum <= 0)
+            return false;
+        for (auto const& point : points)
+            if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z))
+                return false;
+        next = points.front();
+        for (std::size_t index = 1; index < points.size(); ++index)
+        {
+            auto const& point = points[index];
+            float distance = std::hypot(std::hypot(point.x - next.x, point.y - next.y), point.z - next.z);
+            if (distance > maximum)
+            {
+                float fraction = maximum / distance;
+                next.x += (point.x - next.x) * fraction;
+                next.y += (point.y - next.y) * fraction;
+                next.z += (point.z - next.z) * fraction;
+                return true;
+            }
+            maximum -= distance;
+            next = point;
+        }
+        return true;
+    }
+
     struct PositionSample
     {
         bool ready = false;

@@ -5,6 +5,7 @@
  */
 
 #include "NewRpgBaseAction.h"
+#include "CompanionFarmTravelPolicy.h"
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
 #include "Creature.h"
@@ -53,6 +54,8 @@ bool NewRpgBaseAction::MoveFarTo(WorldPosition dest, bool teleportRecovery)
     {
         // clear stuck information if it's a new dest
         botAI->rpgInfo.SetMoveFarTo(dest);
+        if (!teleportRecovery)
+            dest.loadMapAndVMaps(WorldPosition(bot));
     }
 
     // performance optimization
@@ -87,6 +90,37 @@ bool NewRpgBaseAction::MoveFarTo(WorldPosition dest, bool teleportRecovery)
             if (remaining > 10.0f)
                 return true;
         }
+    }
+
+    if (!teleportRecovery)
+    {
+        // Smooth paths stop at 74 points (~296 yd) and become shortcuts when capped.
+        // Find native corridor corners instead, then commit only a short walking segment.
+        PathGenerator path(bot);
+        path.SetUseStraightPath(true);
+        path.CalculatePath(dest.GetPositionX(), dest.GetPositionY(), dest.GetPositionZ());
+        PathType type = path.GetPathType();
+        uint32 valid = PATHFIND_NORMAL | PATHFIND_INCOMPLETE | PATHFIND_FARFROMPOLY;
+        G3D::Vector3 next;
+        if ((type & (PATHFIND_NORMAL | PATHFIND_INCOMPLETE)) && !(type & ~valid) &&
+            CompanionFarm::NextRouteStep(path.GetPath(), pathFinderDis, next) &&
+            bot->GetExactDist(next.x, next.y, next.z) > 1.0f)
+        {
+            bot->UpdateAllowedPositionZ(next.x, next.y, next.z);
+            PathGenerator segment(bot);
+            segment.CalculatePath(next.x, next.y, next.z);
+            PathType segmentType = segment.GetPathType();
+            if ((segmentType & (PATHFIND_NORMAL | PATHFIND_INCOMPLETE)) && !(segmentType & ~valid))
+            {
+                auto const& end = segment.GetActualEndPosition();
+                if (bot->GetExactDist(end.x, end.y, end.z) > 1.0f)
+                    return MoveTo(bot->GetMapId(), end.x, end.y, end.z, false, false, false, true);
+            }
+            type = segmentType;
+        }
+        LOG_INFO("playerbots.companion", "[FarmRoute] {} map={} native_type={} points={} distance={}",
+            bot->GetName(), bot->GetMapId(), uint32(type), path.GetPath().size(), bot->GetExactDist(dest));
+        return false;
     }
 
     // stuck check
@@ -162,10 +196,6 @@ bool NewRpgBaseAction::MoveFarTo(WorldPosition dest, bool teleportRecovery)
             }
         }
     }
-
-    // Independent farming rejects an unroutable site instead of wandering between random stepping stones.
-    if (!teleportRecovery)
-        return false;
 
     // Fallback: mmap couldn't route to the destination. Sample the
     // forward cone for a reachable stepping stone so the bot keeps

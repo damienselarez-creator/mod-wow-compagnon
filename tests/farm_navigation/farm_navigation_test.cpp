@@ -3,18 +3,28 @@
 #include <cmath>
 #include <cstdint>
 #include <deque>
+#include <vector>
+#include <chrono>
+#include <map>
 #include <string>
 
 using uint32 = uint32_t;
-constexpr uint32 PATHFIND_NORMAL = 1, PATHFIND_INCOMPLETE = 2, PATHFIND_FARFROMPOLY = 4, PATHFIND_NOPATH = 8;
+constexpr uint32 PATHFIND_NORMAL = 1, PATHFIND_SHORTCUT = 2, PATHFIND_INCOMPLETE = 4, PATHFIND_NOPATH = 8;
+constexpr uint32 PATHFIND_NOT_USING_PATH = 16, PATHFIND_SHORT = 32, PATHFIND_FARFROMPOLY = 192;
 using PathType = uint32;
 constexpr uint32 AURA_INTERRUPT_FLAG_TELEPORTED = 1, AURA_INTERRUPT_FLAG_CHANGE_MAP = 2;
 namespace G3D
 {
     struct Vector3 { float x = 0, y = 0, z = 0; };
 }
+struct Player;
+uint32 tileLoads = 0;
 struct WorldPosition
 {
+    WorldPosition() = default;
+    WorldPosition(uint32 m, float px, float py, float pz) : map(m), x(px), y(py), z(pz) { }
+    explicit WorldPosition(Player* player);
+    void loadMapAndVMaps(WorldPosition const&) { ++tileLoads; }
     uint32 map = 0;
     float x = 0, y = 0, z = 0;
     bool operator==(WorldPosition const&) const = default;
@@ -29,7 +39,8 @@ struct Player
 {
     WorldPosition position{0, 1, 0, 0};
     bool moving = false, taxi = false, self = false;
-    uint32 teleports = 0;
+    uint32 teleports = 0, heights = 0;
+    void UpdateAllowedPositionZ(float, float, float&) { ++heights; }
     bool IsInFlight() const { return taxi; }
     bool isMoving() const { return moving; }
     uint32 GetMapId() const { return position.map; }
@@ -41,10 +52,12 @@ struct Player
     float GetExactDist(float x, float y, float z) const { return position.GetExactDist(x, y, z); }
     float GetExactDist(WorldPosition const& dest) const { return GetExactDist(dest.x, dest.y, dest.z); }
     float GetDistance(WorldPosition const& dest) const { return GetExactDist(dest); }
+    float GetDistance(float x, float y, float z) const { return GetExactDist(x, y, z); }
     float GetAngle(WorldPosition const*) const { return 0; }
     void RemoveAurasWithInterruptFlags(uint32) { }
     bool TeleportTo(WorldPosition const&) { ++teleports; return true; }
 };
+WorldPosition::WorldPosition(Player* player) : WorldPosition(player->position) { }
 bool IsSelfBot(Player* bot) { return bot->self; }
 uint32 now = 1000;
 uint32 getMSTime() { return now; }
@@ -72,6 +85,8 @@ struct PlayerbotAI
 {
     Player player;
     RpgInfo rpgInfo;
+    bool movementAllowed = true;
+    bool CanMove() const { return movementAllowed; }
     Player* GetBot() { return &player; }
     static std::string GetLocalizedAreaName(AreaTableEntry const*) { return "test region"; }
 };
@@ -84,22 +99,28 @@ struct PathResult
 {
     PathType type = PATHFIND_NOPATH;
     G3D::Vector3 end;
+    std::vector<G3D::Vector3> points;
 };
 std::deque<PathResult> paths;
-uint32 calculations = 0, randomSamples = 0;
+uint32 calculations = 0, randomSamples = 0, straightCalculations = 0;
 struct PathGenerator
 {
     explicit PathGenerator(Player*) { }
     PathResult result;
+    bool straight = false;
+    void SetUseStraightPath(bool value) { straight = value; }
     void CalculatePath(float, float, float)
     {
         ++calculations;
+        if (straight)
+            ++straightCalculations;
         if (!paths.empty())
         {
             result = paths.front();
             paths.pop_front();
         }
     }
+    auto const& GetPath() const { return result.points; }
     PathType GetPathType() const { return result.type; }
     G3D::Vector3 const& GetActualEndPosition() const { return result.end; }
 };
@@ -107,6 +128,7 @@ float rand_norm() { ++randomSamples; return 0.5f; }
 enum class MovementPriority { MOVEMENT_NORMAL };
 #define AI_VALUE(type, name) last
 #define LOG_DEBUG(...) ((void)0)
+#define LOG_INFO(...) ((void)0)
 struct NewRpgBaseAction
 {
     PlayerbotAI* botAI;
@@ -114,7 +136,7 @@ struct NewRpgBaseAction
     LastMovement last;
     bool waiting = false;
     uint32 moves = 0;
-    float pathFinderDis = 300;
+    float pathFinderDis = 70;
     uint32 stuckTime = 30000;
     bool IsWaitingForLastMove(MovementPriority) const { return waiting; }
     bool MoveTo(uint32, float x, float y, float z, bool, bool, bool, bool)
@@ -126,6 +148,39 @@ struct NewRpgBaseAction
     bool MoveFarTo(WorldPosition dest, bool teleportRecovery);
 };
 #include "route.inc"
+
+using Milliseconds = std::chrono::milliseconds;
+enum FarmEvent { Decision = 1, Progress = 2 };
+std::string observed;
+void ObserveCompanionFarming(PlayerbotAI*, uint64_t, std::string const& status) { observed = status; }
+struct FarmMoveFixture : NewRpgBaseAction
+{
+    explicit FarmMoveFixture(PlayerbotAI* ai) : NewRpgBaseAction{ai, ai->GetBot()} { }
+    struct Events
+    {
+        std::map<uint32, uint32> due;
+        void RescheduleEvent(uint32 event, Milliseconds delay) { due[event] = uint32(delay.count()); }
+    };
+    struct State
+    {
+        Events events;
+        CompanionFarm::RouteProgress route;
+        WorldPosition source{0, 2000, 0, 0};
+        uint64_t revision = 1;
+    } state;
+    WorldPosition assignment;
+    uint32 rejections = 0;
+    bool Reject(char const*) { ++rejections; return true; }
+#include "farm_travel.inc"
+};
+
+void QueueNativeRoute(std::vector<G3D::Vector3> const& points, PathType type = PATHFIND_NORMAL)
+{
+    G3D::Vector3 next;
+    assert(CompanionFarm::NextRouteStep(points, 70, next));
+    paths.push_back({type, points.back(), points});
+    paths.push_back({PATHFIND_NORMAL, next, {points.front(), next}});
+}
 
 int main()
 {
@@ -153,36 +208,59 @@ int main()
         progress.Observe(float(index), 100, 0, 50000);
     assert(progress.cells.size() == 2048);
 
+    std::vector<G3D::Vector3> corner = {{0, 0, 0}, {5, 0, 0}, {5, 10, 0}};
+    G3D::Vector3 step;
+    assert(NextRouteStep(corner, 10, step) && step.x == 5 && step.y == 5);
+    assert(!NextRouteStep(std::vector<G3D::Vector3>{}, 70, step));
+
     PlayerbotAI ai;
     NewRpgBaseAction route{&ai, ai.GetBot()};
     WorldPosition dest{0, 2000, 0, 0};
-    paths.push_back({PATHFIND_NOPATH, {}});
-    assert(!route.MoveFarTo(dest, false));
-    assert(calculations == 1 && randomSamples == 0 && route.moves == 0 && ai.player.teleports == 0);
-    paths.push_back({PATHFIND_INCOMPLETE, {300, 0, 0}});
+    for (uint32 type : {PATHFIND_NOPATH, PATHFIND_NORMAL | PATHFIND_SHORT,
+        PATHFIND_NORMAL | PATHFIND_NOT_USING_PATH, PATHFIND_SHORTCUT})
+    {
+        paths.push_back({type, {2000, 0, 0}, {{1, 0, 0}, {2000, 0, 0}}});
+        assert(!route.MoveFarTo(dest, false));
+        assert(route.moves == 0 && randomSamples == 0 && ai.player.teleports == 0);
+    }
+    assert(tileLoads == 1); // The distant map tiles are prepared once for this destination.
+    QueueNativeRoute({{1, 0, 0}, {2000, 0, 0}});
     assert(route.MoveFarTo(dest, false));
-    assert(route.moves == 1 && route.last.lastMoveToX == 300);
+    assert(route.moves == 1 && route.last.lastMoveToX == 71 && ai.player.heights == 1);
+    assert(straightCalculations == 5); // Every long-corridor calculation uses native corner paths.
     ai.player.moving = true;
     uint32 calculated = calculations;
     assert(route.MoveFarTo(dest, false));
-    assert(calculations == calculated && route.moves == 1); // Keep the committed native path.
+    assert(calculations == calculated && route.moves == 1);
     ai.player.moving = false;
-    ai.player.position.x = 300;
-    paths.push_back({PATHFIND_INCOMPLETE, {100, 0, 0}});
-    assert(!route.MoveFarTo(dest, false)); // An incomplete route going backwards is rejected.
-    assert(route.moves == 1 && randomSamples == 0);
+    ai.player.position.x = 71;
+    QueueNativeRoute({{71, 0, 0}, {-100, 0, 0}, {-100, 200, 0}, {2000, 0, 0}});
+    assert(route.MoveFarTo(dest, false)); // A native detour may initially move away from the final destination.
+    assert(route.last.lastMoveToX == 1 && randomSamples == 0);
     route.waiting = true;
     calculated = calculations;
     assert(!route.MoveFarTo(dest, false) && calculations == calculated);
     route.waiting = false;
     ai.player.taxi = true;
-    assert(route.MoveFarTo(dest, false) && route.moves == 1);
+    assert(route.MoveFarTo(dest, false) && route.moves == 2);
     ai.player.taxi = false;
-    assert(!route.MoveFarTo(dest, true)); // Legacy recovery retains its old cone sampling.
+    paths.push_back({PATHFIND_NOPATH, {}, {}});
+    assert(!route.MoveFarTo(dest, true)); // Legacy mode keeps its existing fallback.
     assert(randomSamples == 4 && ai.player.teleports == 0);
     ai.rpgInfo.stuckAttempts = 5;
     now += 31000;
     ai.player.self = true;
     assert(!route.MoveFarTo(dest, true) && ai.player.teleports == 0);
+
+    PlayerbotAI blocked;
+    FarmMoveFixture farm(&blocked);
+    blocked.movementAllowed = false;
+    calculated = calculations;
+    assert(farm.Travel("scouting_profession_region"));
+    assert(observed == "movement_temporarily_blocked" && farm.rejections == 0 && calculations == calculated);
+    blocked.movementAllowed = true;
+    paths.push_back({PATHFIND_NOPATH, {}, {}});
+    assert(farm.Travel("scouting_profession_region"));
+    assert(observed == "route_retry_pending" && farm.rejections == 0 && farm.state.events.due[Decision] == 3000);
     return 0;
 }

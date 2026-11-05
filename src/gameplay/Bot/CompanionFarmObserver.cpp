@@ -52,6 +52,10 @@ namespace
 
     char const* Activity(std::string const& status)
     {
+        if (status == "movement_temporarily_blocked")
+            return "Deplacement temporairement empeche";
+        if (status == "route_retry_pending")
+            return "Trajet en cours de verification avant une nouvelle tentative";
         if (status == "farm_position_changed")
             return "Position changee : reevaluation du projet depuis ici";
         if (status == "travelling_to_workshop")

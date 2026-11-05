@@ -499,13 +499,21 @@ namespace
 
         bool Travel(char const* status)
         {
+            if (!botAI->CanMove())
+            {
+                ObserveCompanionFarming(botAI, state.revision, "movement_temporarily_blocked");
+                return true;
+            }
             float distance = bot->GetDistance(state.source.x, state.source.y, state.source.z);
             if (state.route.Observe(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), distance))
                 state.events.RescheduleEvent(Progress, Milliseconds(CompanionFarm::RouteProgress::Timeout));
             ObserveCompanionFarming(botAI, state.revision, status);
             if (!MoveFarTo(WorldPosition(assignment.map, state.source.x, state.source.y, state.source.z), false) &&
                 !bot->isMoving() && !IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL))
-                return Reject("resource_route_unavailable");
+            {
+                state.events.RescheduleEvent(Decision, Milliseconds(3000));
+                ObserveCompanionFarming(botAI, state.revision, "route_retry_pending");
+            }
             return true;
         }
 
@@ -1345,7 +1353,7 @@ void UpdateCompanionFarming(PlayerbotAI* ai, uint32_t elapsed)
         }
         else if ((event == Progress || event == Expired) && state.selected)
         {
-            if (bot->IsInCombat())
+            if (bot->IsInCombat() || !ai->CanMove())
             {
                 state.events.RescheduleEvent(event, Milliseconds(30000));
                 continue;

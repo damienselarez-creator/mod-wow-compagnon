@@ -219,7 +219,7 @@ struct PlayerbotAI
 {
     Player bot, master;
     Group group;
-    bool managed = true, companionErrands = true;
+    bool managed = true, companionErrands = true, movementAllowed = true;
     CompanionFarmObserverState farmObserver;
     Context context;
     std::vector<Item*> items;
@@ -228,6 +228,7 @@ struct PlayerbotAI
     int equips = 0, casts = 0;
     bool castAccepted = true;
     PlayerbotAI() { bot.ai = this; bot.group = master.group = &group; bot.guid.value = 2; bot.owner = &bot; }
+    bool CanMove() const { return movementAllowed; }
     Player* GetBot() { return &bot; }
     Player* GetMaster() { return farmObserver.active ? &bot : &master; }
     Context* GetAiObjectContext() { return &context; }
