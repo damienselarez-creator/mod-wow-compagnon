@@ -8,6 +8,8 @@
 #include <set>
 #include <string>
 #include <vector>
+#include "CompanionInventoryPolicy.h"
+#include "CompanionGuildBankPolicy.h"
 
 using uint8 = uint8_t;
 using uint32 = uint32_t;
@@ -20,12 +22,27 @@ namespace CompanionGoals
     enum class Domain { Guild };
     enum class State { Opportunity, Done };
 }
-struct ItemTemplate { uint32 ItemId = 1; };
+constexpr uint32 ITEM_CLASS_CONTAINER = 1, ITEM_CLASS_TRADE_GOODS = 7, ITEM_CLASS_REAGENT = 5;
+constexpr uint32 ITEM_CLASS_RECIPE = 9, ITEM_CLASS_GEM = 3, ITEM_CLASS_QUEST = 12;
+enum ItemUsage { ITEM_USAGE_NONE, ITEM_USAGE_KEEP, ITEM_USAGE_QUEST, ITEM_USAGE_EQUIP,
+    ITEM_USAGE_REPLACE, ITEM_USAGE_USE, ITEM_USAGE_AMMO, ITEM_USAGE_SKILL };
+struct ItemTemplate
+{
+    uint32 ItemId = 1, Class = ITEM_CLASS_TRADE_GOODS, Quality = 1;
+    uint32 StartQuest = 0, TotemCategory = 0, GemProperties = 0;
+};
 struct Item
 {
     ItemTemplate proto;
     uint32 count = 0, keep = 20;
     uint8 slot = 23;
+    bool tradable = true, trade = false, wrapped = false;
+    uint32 GetCount() const { return count; }
+    bool CanBeTraded() const { return tradable; }
+    bool IsInTrade() const { return trade; }
+    bool IsWrapped() const { return wrapped; }
+    Item* ToBag() { return nullptr; }
+    bool IsEmpty() const { return true; }
     uint32 GetEntry() const
     {
         return proto.ItemId;
@@ -43,10 +60,12 @@ struct Item
         return slot;
     }
 };
+using Bag = Item;
 struct GameObject { } bank;
 struct Session { bool IsLoggingOut() const { return false; } } session;
 struct Player
 {
+    static bool IsInventoryPos(uint8, uint8 slot) { return slot >= 23; }
     uint32 guid = 1;
     bool moving = false, access = true;
     std::vector<Item*> items;
@@ -132,10 +151,18 @@ struct PlayerWithGuid : Player
 {
     GuidCounter GetGUID() const { return {guid}; }
 };
+struct Context
+{
+    ItemUsage usage = ITEM_USAGE_NONE;
+    template<class T> Context* GetValue(char const*, uint32) { return this; }
+    ItemUsage Get() const { return usage; }
+};
 struct PlayerbotAI
 {
     PlayerWithGuid* bot;
     PlayerWithGuid* master;
+    Context context;
+    Context* GetAiObjectContext() { return &context; }
     PlayerWithGuid* GetBot()
     {
         return bot;
@@ -215,12 +242,18 @@ std::atomic<bool> enabled{true};
 std::mutex stockMutex;
 std::map<ObjectGuid, uint64> nextVisit;
 constexpr uint64 VisitInterval = 300;
-struct InventoryPlan { };
-InventoryPlan PlanInventory(Player*) { return {}; }
-uint32 DepositSurplus(PlayerbotAI*, Item* item, InventoryPlan const&)
+struct InventoryPlan
 {
-    return item->count > item->keep ? item->count - item->keep : 0;
+    std::map<uint32, uint32> retained;
+    std::set<uint32> protectedItems, products;
+};
+InventoryPlan PlanInventory(Player* player)
+{
+    InventoryPlan plan;
+    for (Item* item : player->items) plan.retained[item->GetEntry()] = item->keep;
+    return plan;
 }
+uint32 DepositSurplus(PlayerbotAI*, Item*, InventoryPlan const&);
 bool HasCompanionGuildDeposit(PlayerbotAI*)
 {
     for (auto* item : bot.items)
@@ -263,11 +296,28 @@ struct PlayerbotOperation
 bool IsCompanionFarming(PlayerbotAI*) { return false; }
 struct FarmAssignment { uint64 revision = 0; };
 FarmAssignment GetCompanionFarmAssignment(PlayerbotAI*) { return {}; }
+uint32 NeededArticleCount(PlayerbotAI*, ItemTemplate const*) { return 0; }
+bool NeedsRecipe(Player*, ItemTemplate const*) { return false; }
+Item* EmptyGemSocket(Player*, ItemTemplate const*) { return nullptr; }
+#include "deposit.inc"
 #include "bank.inc"
 
 int main()
 {
     master.guid = 2;
+    Item qualityItem;
+    qualityItem.proto.ItemId = 900; qualityItem.proto.Class = 4; qualityItem.proto.Quality = 2;
+    qualityItem.count = 1; qualityItem.keep = 0; bot.items = {&qualityItem};
+    assert(!DepositSurplus(&ai, &qualityItem, {}));
+    qualityItem.proto.Quality = 3;
+    assert(DepositSurplus(&ai, &qualityItem, {}) == 1);
+    qualityItem.proto.Quality = 4;
+    assert(DepositSurplus(&ai, &qualityItem, {}) == 1);
+    qualityItem.tradable = false;
+    assert(!DepositSurplus(&ai, &qualityItem, {}));
+    qualityItem.tradable = true; qualityItem.proto.Quality = 2; qualityItem.proto.Class = ITEM_CLASS_RECIPE;
+    assert(DepositSurplus(&ai, &qualityItem, {}) == 1);
+
     Item material;
     material.count = 45;
     bot.items = {&material};
@@ -308,4 +358,11 @@ int main()
     assert(bulk[5].count == 20 && bulk[6].count == 21);
     assert(deposit.Execute() && !retryRequested);
     assert(bulk[6].count == 20 && withdrawals == 2);
+    material.count = 70;
+    bot.items = {&material};
+    BankOperation protectBatch(1, 2, 3, true, 0, {{material.GetEntry(), 50}});
+    auto donationsBefore = guild.donated;
+    assert(protectBatch.Execute());
+    assert(material.count == 50 && guild.donated - donationsBefore == 20);
+
 }

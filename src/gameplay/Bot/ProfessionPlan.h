@@ -33,6 +33,7 @@ namespace SelfbotCraft
         double cost = 0;
         std::vector<Step> steps;
         std::map<uint32_t, uint32_t> inventory;
+        std::map<uint32_t, uint32_t> required;
     };
 
     // Builds a bounded, ordered dependency plan with a shared inventory ledger.
@@ -57,10 +58,14 @@ namespace SelfbotCraft
 
     private:
         bool Need(uint32_t item, uint32_t quantity, Plan& plan,
-                  std::set<uint32_t>& ancestors, uint32_t& work) const
+                  std::set<uint32_t>& ancestors, uint32_t& work, bool tool = false) const
         {
             if (++work > 2048 || quantity > 1000 || ancestors.size() > 8)
                 return false;
+            if (tool)
+                plan.required[item] = std::max(plan.required[item], quantity);
+            else
+                plan.required[item] += quantity;
             uint32_t have = std::min(quantity, plan.inventory[item]);
             plan.inventory[item] -= have;
             quantity -= have;
@@ -107,7 +112,7 @@ namespace SelfbotCraft
             bool valid = true;
             for (auto const& tool : recipe.tools)
             {
-                if (!Need(tool.first, 1, plan, ancestors, work))
+                if (!Need(tool.first, 1, plan, ancestors, work, true))
                 {
                     valid = false;
                     break;

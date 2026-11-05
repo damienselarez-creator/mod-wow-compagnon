@@ -140,6 +140,7 @@ CompanionProfessionPlan PlanCompanionProfession(PlayerbotAI* ai, std::set<uint32
         CompanionProfessionPlan candidate;
         candidate.root = recipe.spell;
         candidate.quantity = quantity;
+        candidate.reserved = plan.required;
         candidate.materialsFor = recipe.spell;
         candidate.skill = skills[recipe.spell];
         candidate.primary = CompanionErrands::IsPrimary(candidate.skill);

@@ -34,7 +34,7 @@
 namespace
 {
     enum FarmEvent : uint32 { Decision = 1, Retry, Progress, Expired, PlanDue, WorkReset, TrackingDue, BankDone };
-    enum class SourceKind : uint8 { Deposit, Creature, Survey, Workshop, Bank, Vendor };
+    enum class SourceKind : uint8 { Deposit, Creature, Survey, Workshop, Bank, Vendor, InventoryVendor };
     struct FarmSource
     {
         SourceKind kind = SourceKind::Deposit;
@@ -146,7 +146,7 @@ struct CompanionFarmingState
     uint32 products = 0, actions = 0, secondary = 0;
     uint32 craftSpell = 0, craftOutput = 0, craftBefore = 0, craftSkill = 0, skillBefore = 0;
     uint32 lastRecipe = 0, lastSkill = 0, lastSkillBefore = 0, lastSkillAfter = 0;
-    bool craftPrimary = false, craftIntermediate = false;
+    bool craftPrimary = false, craftIntermediate = false, bankCleanup = false;
     uint64 skills = 0;
     ObjectGuid defenseTarget;
     CompanionProfessionPlan plan;
@@ -325,6 +325,11 @@ namespace
             if (bot->GetMapId() != assignment.map)
                 return Wait("assignment_map_changed", "Je dois choisir une nouvelle region de travail ici.",
                     "I need to choose a new working region on this map.");
+            if (PrepareCompanionInventory(botAI))
+            {
+                state.planDue = true;
+                return true;
+            }
             if (!state.indexed)
                 Index();
             RefreshPlan();
@@ -351,6 +356,8 @@ namespace
             }
             if (!state.selected)
             {
+                if (!HasRoom(bot) && SelectInventoryService())
+                    return true;
                 if (!HasRoom(bot) && SelectBank())
                     return true;
                 if (SelectWork())
@@ -387,7 +394,7 @@ namespace
                 return Travel("scouting_profession_region");
             }
             WorldObject* object = (state.source.kind == SourceKind::Creature ||
-                state.source.kind == SourceKind::Vendor) ?
+                state.source.kind == SourceKind::Vendor || state.source.kind == SourceKind::InventoryVendor) ?
                 static_cast<WorldObject*>(state.target.IsEmpty() ?
                     ObjectAccessor::GetSpawnedCreatureByDBGUID(assignment.map, state.source.spawn) :
                     botAI->GetCreature(state.target)) :
@@ -403,6 +410,7 @@ namespace
                     return Reject("observed_resource_disappeared");
                 return Travel(state.source.kind == SourceKind::Workshop ? "travelling_to_workshop" :
                     state.source.kind == SourceKind::Bank ? "travelling_to_guild_bank" :
+                    state.source.kind == SourceKind::InventoryVendor ? "travelling_to_inventory_vendor" :
                     state.source.kind == SourceKind::Vendor ? "travelling_to_profession_supplier" :
                         "approaching_observed_resource");
             }
@@ -438,13 +446,25 @@ namespace
                 bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
                 return true;
             }
+            if (state.source.kind == SourceKind::InventoryVendor)
+            {
+                Creature* vendor = object->ToCreature();
+                if (!vendor || !bot->GetNPCIfCanInteractWith(vendor->GetGUID(), UNIT_NPC_FLAG_VENDOR))
+                    return Reject("inventory_vendor_unavailable");
+                if (ServiceCompanionInventoryAt(botAI, vendor, state.reserve))
+                {
+                    state.planDue = true;
+                    return true;
+                }
+                return Reject("inventory_service_visit_finished");
+            }
             if (state.source.kind == SourceKind::Vendor)
                 return BuyMaterials(object->ToCreature());
             if (state.source.kind == SourceKind::Workshop)
                 return CastWork();
             if (state.source.kind == SourceKind::Bank)
             {
-                if (!QueueCompanionGuildBank(botAI, object->GetGUID()))
+                if (!QueueCompanionGuildBank(botAI, object->GetGUID(), state.bankCleanup))
                     return Reject("guild_operation_unavailable");
                 ClearFarmTarget(botAI, state);
                 state.bankPending = true;
@@ -1023,6 +1043,30 @@ namespace
             return {};
         }
 
+        bool SelectInventoryService()
+        {
+            FarmSource best;
+            float distance = std::numeric_limits<float>::max();
+            for (auto vendor : state.facilities)
+            {
+                if (vendor.kind != SourceKind::Vendor)
+                    continue;
+                vendor.kind = SourceKind::InventoryVendor;
+                if (state.rejected.count(vendor.Key()) ||
+                    !CompanionInventoryVendorUseful(botAI, vendor.entry, state.reserve))
+                    continue;
+                if (float candidate = bot->GetDistance(vendor.x, vendor.y, vendor.z); candidate < distance)
+                {
+                    best = vendor;
+                    distance = candidate;
+                }
+            }
+            if (distance == std::numeric_limits<float>::max())
+                return false;
+            Start(best);
+            return true;
+        }
+
         bool SelectSupply()
         {
             FarmSource const* best = nullptr;
@@ -1045,6 +1089,11 @@ namespace
         {
             if (!vendor || !bot->GetNPCIfCanInteractWith(vendor->GetGUID(), UNIT_NPC_FLAG_VENDOR))
                 return Reject("profession_supplier_unavailable");
+            if (ServiceCompanionInventoryAt(botAI, vendor, state.reserve))
+            {
+                state.planDue = true;
+                return true;
+            }
             auto purchase = ChooseSupply(vendor->GetVendorItems(), vendor);
             if (!purchase.item)
                 return Reject("profession_supply_not_available_or_affordable");
@@ -1067,7 +1116,8 @@ namespace
             Player* master = botAI->GetMaster();
             if (!CompanionGuildBankEnabled() || !bot->GetGuildId() || bot->GetGuildId() != master->GetGuildId() ||
                 !CompanionGoalAllowed(botAI, CompanionGoals::Domain::Guild) ||
-                !CompanionGuildBankVisitDue(bot->GetGUID()) || !HasCompanionGuildDeposit(botAI))
+                (HasRoom(bot) && !CompanionGuildBankVisitDue(bot->GetGUID())) ||
+                (!HasRoom(bot) && !CompanionInventoryStorageNeeded(botAI)) || !HasCompanionGuildDeposit(botAI))
                 return false;
             FarmSource const* best = nullptr;
             float distance = std::numeric_limits<float>::max();
@@ -1080,6 +1130,7 @@ namespace
                     }
             if (!best)
                 return false;
+            state.bankCleanup = !HasRoom(bot);
             Start(*best);
             return true;
         }

@@ -277,6 +277,7 @@ void TestProfessionPlans()
     plan = PlanCompanionProfession(&ai, {}, 502, available, 10, true);
     // Ten crafts share intermediate surpluses: 30 components need 15 bars, plus 10 direct bars.
     assert(plan.root == 502 && plan.quantity == 10 && plan.missing.at(5) == 50);
+    assert(plan.reserved.at(5) == 50 && plan.reserved.at(6) == 25 && plan.reserved.at(7) == 30);
     self.counts[5] = 10;
     assert(PlanCompanionProfession(&ai, {}, 502, available, 10, true).missing.at(5) == 40);
     repository.lines[502].TrivialSkillLineRankLow = 40;

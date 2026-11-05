@@ -5,6 +5,8 @@
  */
 #include "CompanionGuildBank.h"
 #include "CompanionFarming.h"
+#include "CompanionProfessions.h"
+#include "CompanionInventoryPolicy.h"
 #include "CompanionGuildBankStore.h"
 #include "CompanionErrands.h"
 #include "CompanionGoals.h"
@@ -379,9 +381,13 @@ namespace
             return 0;
         if (proto->TotemCategory)
             keep = std::max(keep, uint32(1));
-        bool eligible = plan.products.count(item->GetEntry()) || proto->Class == ITEM_CLASS_TRADE_GOODS ||
-            proto->Class == ITEM_CLASS_REAGENT || proto->Class == ITEM_CLASS_RECIPE ||
-            proto->Class == ITEM_CLASS_GEM || EnhancementSpell(proto);
+        bool profession = proto->Class == ITEM_CLASS_TRADE_GOODS || proto->Class == ITEM_CLASS_REAGENT ||
+            proto->Class == ITEM_CLASS_RECIPE || proto->Class == ITEM_CLASS_GEM || EnhancementSpell(proto) ||
+            proto->TotemCategory;
+        if (CompanionInventory::SellUncommon(proto->Quality, profession))
+            return 0;
+        bool eligible = profession || CompanionInventory::ShareRareOrEpic(proto->Quality) ||
+            plan.products.count(item->GetEntry());
         if (!eligible)
             return 0;
         if (EnhancementSpell(proto))
@@ -556,8 +562,10 @@ namespace
     class BankOperation : public PlayerbotOperation
     {
     public:
-        BankOperation(ObjectGuid character, ObjectGuid owner, ObjectGuid bank, bool depositOnly, uint64 farmRevision = 0)
-            : _character(character), _owner(owner), _bank(bank), _depositOnly(depositOnly), _farmRevision(farmRevision) { }
+        BankOperation(ObjectGuid character, ObjectGuid owner, ObjectGuid bank, bool depositOnly, uint64 farmRevision = 0,
+            std::map<uint32, uint32> reserved = {})
+            : _character(character), _owner(owner), _bank(bank), _depositOnly(depositOnly),
+                _farmRevision(farmRevision), _reserved(std::move(reserved)) { }
 
         ObjectGuid GetBotGuid() const override { return _character; }
         std::string GetName() const override { return "Companion guild bank sharing"; }
@@ -622,6 +630,8 @@ namespace
                     }
                 }
             auto plan = PlanInventory(player);
+            for (auto const& [item, count] : _reserved)
+                plan.retained[item] = std::max(plan.retained[item], count);
             std::set<uint32> donated;
             uint32 deposits = 0;
             for (Item* item : ai->GetInventoryItems())
@@ -656,7 +666,7 @@ namespace
                 withdrew = WithdrawMaterials(guild, ai, items, now);
             ReadBank(guild, player);
             if (_depositOnly)
-                FinishCompanionInventoryStorage(ai, deposits >= 6 && HasCompanionGuildDeposit(ai));
+                FinishCompanionInventoryStorage(ai, deposits >= 6);
             else if (deposits || withdrew)
                 NotifyCompanionInventoryChanged(ai);
             ObserveCompanionGoal(ai, CompanionGoals::Domain::Guild, deposits || withdrew ?
@@ -671,6 +681,7 @@ namespace
         ObjectGuid _bank;
         bool _depositOnly;
         uint64 _farmRevision;
+        std::map<uint32, uint32> _reserved;
     };
 
     class BankWorldScript : public WorldScript
@@ -712,17 +723,23 @@ bool IsCompanionCraftingStock(PlayerbotAI* ai, Item* item)
         return false;
     auto const* proto = item->GetTemplate();
     if (proto->Class == ITEM_CLASS_TRADE_GOODS || proto->Class == ITEM_CLASS_REAGENT ||
-        proto->Class == ITEM_CLASS_RECIPE || proto->Class == ITEM_CLASS_GEM || EnhancementSpell(proto))
+        proto->Class == ITEM_CLASS_RECIPE || proto->Class == ITEM_CLASS_GEM || EnhancementSpell(proto) ||
+        proto->TotemCategory)
         return true;
-    // An obsolete soulbound craft cannot be shared; let the normal equipment sale checks decide.
-    return item->CanBeTraded() && PlanInventory(ai->GetBot()).products.count(item->GetEntry()) != 0;
+    if (CompanionInventory::SellUncommon(proto->Quality, false))
+        return false;
+    return item->CanBeTraded() && (CompanionInventory::ShareRareOrEpic(proto->Quality) ||
+        PlanInventory(ai->GetBot()).products.count(item->GetEntry()) != 0);
 }
 
 bool HasCompanionGuildDeposit(PlayerbotAI* ai)
 {
     if (!IsCompanionInventoryManaged(ai))
         return false;
-    auto const plan = PlanInventory(ai->GetBot());
+    auto plan = PlanInventory(ai->GetBot());
+    if (IsCompanionFarming(ai))
+        for (auto const& [item, count] : GetCompanionProfessionPlan(ai).reserved)
+            plan.retained[item] = std::max(plan.retained[item], count);
     for (Item* item : ai->GetInventoryItems())
         if (DepositSurplus(ai, item, plan))
             return true;
@@ -735,7 +752,8 @@ bool QueueCompanionGuildBank(PlayerbotAI* ai, ObjectGuid bank, bool depositOnly)
         return false;
     return PlayerbotWorldThreadProcessor::instance().QueueOperation(
         std::make_unique<BankOperation>(ai->GetBot()->GetGUID(), ai->GetMaster()->GetGUID(), bank, depositOnly,
-            IsCompanionFarming(ai) ? GetCompanionFarmAssignment(ai).revision : 0));
+            IsCompanionFarming(ai) ? GetCompanionFarmAssignment(ai).revision : 0,
+            IsCompanionFarming(ai) ? GetCompanionProfessionPlan(ai).reserved : std::map<uint32, uint32>{}));
 }
 
 bool CompanionGuildBankHasProduct(uint32 guild, uint32 item)

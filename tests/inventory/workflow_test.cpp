@@ -19,7 +19,7 @@ constexpr int EQUIP_ERR_OK = 0;
 enum class GoalDomain { Guild };
 struct ItemTemplate
 {
-    uint32 ItemId = 1, maximum = 20, BagFamily = 0;
+    uint32 ItemId = 1, maximum = 20, BagFamily = 0, Quality = 1, TotemCategory = 0;
     int Class = 4;
     uint32 GetMaxStackSize() const
     {
@@ -329,4 +329,17 @@ int main()
     assert(!ai.companionErrands->bagInventoryDue);
     hook.OnPlayerEquip(&ai.bot, &stock[0], 255, 19, true);
     assert(ai.companionErrands->bagInventoryDue);
+    ai.managed = true;
+    Item qualityItem;
+    qualityItem.proto.ItemId = 900; qualityItem.proto.Class = 4; qualityItem.proto.Quality = 2;
+    assert(!IsCompanionCraftingStock(&ai, &qualityItem));
+    qualityItem.proto.Quality = 3;
+    assert(IsCompanionCraftingStock(&ai, &qualityItem));
+    qualityItem.proto.Quality = 4;
+    assert(IsCompanionCraftingStock(&ai, &qualityItem));
+    qualityItem.shareable = false;
+    assert(!IsCompanionCraftingStock(&ai, &qualityItem));
+    qualityItem.shareable = true; qualityItem.proto.Quality = 2; qualityItem.proto.Class = ITEM_CLASS_RECIPE;
+    assert(IsCompanionCraftingStock(&ai, &qualityItem));
+
 }

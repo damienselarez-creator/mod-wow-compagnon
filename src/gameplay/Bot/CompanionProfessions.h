@@ -20,6 +20,7 @@ struct CompanionProfessionPlan
     uint32_t quantity = 1;
     bool primary = false;
     std::map<uint32_t, uint32_t> missing;
+    std::map<uint32_t, uint32_t> reserved;
 };
 
 inline bool CompanionCraftBudgetAvailable(uint32_t products, uint32_t actions, uint32_t secondary, bool primary)

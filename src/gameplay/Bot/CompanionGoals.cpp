@@ -274,6 +274,8 @@ std::string CompanionGoalsContext(Player* bot)
                 free += bag->GetFreeSlots();
         }
     facts["general_free"] = free;
+    facts["inventory_policy"] = {{"uncommon_surplus", "sell_except_profession_materials_and_tools"},
+        {"rare_epic_surplus", "guild_bank_if_tradable"}, {"current_project_materials", "reserved"}};
     auto farm = GetCompanionFarmAssignment(ai);
     facts["farming"] = {{"mode", farm.mode == CompanionFarm::Mode::Working ? "independent" :
         farm.mode == CompanionFarm::Mode::Returning ? "returning" : "following"},
@@ -335,6 +337,9 @@ std::string CompanionGoalsContext(Player* bot)
         "Only confirmed_operations attest completed native actions; travelling/pending are intentions. "
         "Never invent bag names, vendor prices, purchases, learned spells or completed projects. "
         "The profession project is a bounded plan, not a completed craft or a discovered deposit. "
+        "Inventory upkeep protects equipment, tools, quest items and the current batch materials. "
+        "Unneeded green items are sold except profession stock; tradable blue and purple surplus is shared via guild bank. "
+        "Bound items cannot be promised to the guild bank. Bag purchases follow sorting, sales and available deposits. "
         "Independent work prepares batches of ten crafts from orange or yellow recipes, with a shared material ledger. "
         "It changes recipe when progression turns green; necessary intermediate transforms may be grey. "
         "Ten crafts do not guarantee ten skill points. "

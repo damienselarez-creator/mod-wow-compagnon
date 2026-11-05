@@ -26,6 +26,10 @@ bool IsCompanionInventoryManaged(PlayerbotAI* ai);
 bool CanSellCompanionItem(PlayerbotAI* ai, Item* item);
 void NotifyCompanionInventoryChanged(PlayerbotAI* ai);
 void FinishCompanionInventoryStorage(PlayerbotAI* ai, bool retry = false);
+bool PrepareCompanionInventory(PlayerbotAI* ai);
+bool CompanionInventoryStorageNeeded(PlayerbotAI* ai);
+bool CompanionInventoryVendorUseful(PlayerbotAI* ai, uint32 entry, uint32 reserve);
+bool ServiceCompanionInventoryAt(PlayerbotAI* ai, Creature* vendor, uint32 reserve);
 
 bool IsManagedCompanion(PlayerbotAI* ai);
 void UpdateCompanionErrands(PlayerbotAI* ai, uint32 elapsed);

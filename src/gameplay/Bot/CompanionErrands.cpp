@@ -266,9 +266,10 @@ namespace
                 if (tool == proto->ItemId)
                     return true;
         }
-        for (uint32 slot = 0; slot < MAX_INSPECTED_ENCHANTMENT_SLOT; ++slot)
-            if (item->GetEnchantmentId(EnchantmentSlot(slot)))
-                return true;
+        if (!CompanionInventory::SellUncommon(proto->Quality, false))
+            for (uint32 slot = 0; slot < MAX_INSPECTED_ENCHANTMENT_SLOT; ++slot)
+                if (item->GetEnchantmentId(EnchantmentSlot(slot)))
+                    return true;
         return false;
     }
 
@@ -1003,6 +1004,8 @@ bool CanSellCompanionItem(PlayerbotAI* ai, Item* item)
     if (!IsCompanionInventoryManaged(ai) || !item || Protected(ai, item) || IsCompanionCraftingStock(ai, item))
         return false;
     auto const* proto = item->GetTemplate();
+    if (CompanionInventory::ShareRareOrEpic(proto->Quality))
+        return false;
     if (item->IsBag())
         return proto->Quality <= ITEM_QUALITY_RARE && CanSellObsoleteBag(ai->GetBot(), item);
     if (proto->Class == ITEM_CLASS_CONSUMABLE)
@@ -1012,6 +1015,8 @@ bool CanSellCompanionItem(PlayerbotAI* ai, Item* item)
     }
     ItemUsage usage = ai->GetAiObjectContext()->GetValue<ItemUsage>("item usage", item->GetEntry())->Get();
     bool const unused = usage == ITEM_USAGE_VENDOR || usage == ITEM_USAGE_AH || usage == ITEM_USAGE_NONE;
+    if (CompanionInventory::SellUncommon(proto->Quality, false))
+        return unused;
     if (proto->Quality == ITEM_QUALITY_POOR)
         return CompanionErrands::CanSellGrey(proto->Quality, false, unused);
     // Sell ordinary obsolete gear only after its usable replacement is actually equipped.
@@ -1432,26 +1437,30 @@ void CancelCompanionErrands(PlayerbotAI* ai, bool automatic)
 
 namespace
 {
-    bool BagMaintenanceEligible(PlayerbotAI* ai)
+    bool BagMaintenanceEligible(PlayerbotAI* ai, bool requirePermission = true)
     {
         if (!IsCompanionInventoryManaged(ai) || HasPendingCompanionFlight(ai) ||
-            !CompanionGoalPermitted(ai, GoalDomain::Bags))
+            (requirePermission && !CompanionGoalPermitted(ai, GoalDomain::Bags)))
             return false;
         Player* bot = ai->GetBot();
         Player* master = ai->GetMaster();
-        if (!bot->IsInWorld() || !master->IsInWorld() || !bot->GetSession() || !master->GetSession() ||
+        bool independent = IsCompanionFarming(ai);
+        if (!bot->IsInWorld() || !bot->GetSession() || !master->GetSession() ||
             bot->GetSession()->IsLoggingOut() || master->GetSession()->IsLoggingOut() ||
-            !bot->IsAlive() || !master->IsAlive() || bot->IsBeingTeleported() || master->IsBeingTeleported() ||
-            bot->GetMap() != master->GetMap() || !(bot->GetPhaseMask() & master->GetPhaseMask()) ||
-            bot->IsInCombat() || master->IsInCombat() || bot->GetTradeData() || master->GetTradeData() ||
+            !bot->IsAlive() || bot->IsBeingTeleported() || bot->IsInCombat() || bot->GetTradeData() ||
             bot->IsInFlight() || bot->IsFlying() || bot->IsFalling() || bot->GetTransport() || bot->GetVehicle() ||
             bot->IsNonMeleeSpellCast(false) || !bot->GetLootGUID().IsEmpty())
             return false;
-        if (Group* group = bot->GetGroup())
-            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-                if (Player* member = ref->GetSource())
-                    if (member->IsInCombat())
-                        return false;
+        if (!independent && (!master->IsInWorld() || !master->IsAlive() || master->IsBeingTeleported() ||
+            bot->GetMap() != master->GetMap() || !(bot->GetPhaseMask() & master->GetPhaseMask()) ||
+            master->IsInCombat() || master->GetTradeData()))
+            return false;
+        if (!independent)
+            if (Group* group = bot->GetGroup())
+                for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                    if (Player* member = ref->GetSource())
+                        if (member->IsInCombat())
+                            return false;
         return true;
     }
 
@@ -2567,5 +2576,105 @@ bool CompanionErrandAction::Execute(Event)
         state.events.RescheduleEvent(Progress, Milliseconds(30000));
     }
     MoveTo(state.map, state.x, state.y, state.z, false, false, true, true);
+    return true;
+}
+
+// These operations act only on the companion's own inventory, without starting an escorted errand.
+bool PrepareCompanionInventory(PlayerbotAI* ai)
+{
+    if (!ai || !ai->companionErrands || !BagMaintenanceEligible(ai, false))
+        return false;
+    auto& state = *ai->companionErrands;
+    if (!state.bagInventoryDue && !state.inventoryDue)
+        return false;
+    if (state.bagInventoryDue && BagMaintenanceEligible(ai))
+    {
+        MaintainCompanionBags(ai);
+        state.bagInventoryDue = false;
+    }
+    if (state.inventoryDue)
+    {
+        if (CompanionGoalPermitted(ai, GoalDomain::Equipment))
+            ai->DoSpecificAction("equip upgrade", Event(), true);
+        state.inventoryDue = false;
+    }
+    return true;
+}
+
+bool CompanionInventoryStorageNeeded(PlayerbotAI* ai)
+{
+    return ai && ai->companionErrands && IsCompanionInventoryManaged(ai) &&
+        InventoryCleanupStep(ai, HasCompanionSale(ai)) == CompanionInventory::Step::Deposit;
+}
+
+bool CompanionInventoryVendorUseful(PlayerbotAI* ai, uint32 entry, uint32 reserve)
+{
+    if (!ai || !ai->companionErrands || !IsCompanionInventoryManaged(ai))
+        return false;
+    bool sale = CompanionGoalAllowed(ai, GoalDomain::Maintenance) && HasCompanionSale(ai);
+    if (sale)
+        return true;
+    auto cleanup = InventoryCleanupStep(ai, false);
+    return CompanionGoalAllowed(ai, GoalDomain::Bags) &&
+        CompanionInventory::BuyBags(CompanionGoalRequested(ai, GoalDomain::Bags), cleanup) &&
+        ChooseBag(ai->GetBot(), sObjectMgr->GetNpcVendorItemList(entry), reserve).item;
+}
+
+bool ServiceCompanionInventoryAt(PlayerbotAI* ai, Creature* vendor, uint32 reserve)
+{
+    if (!ai || !ai->companionErrands || !vendor || !BagMaintenanceEligible(ai, false))
+        return false;
+    Player* bot = ai->GetBot();
+    if (!bot->GetNPCIfCanInteractWith(vendor->GetGUID(), UNIT_NPC_FLAG_VENDOR))
+        return false;
+    auto& state = *ai->companionErrands;
+    if (CompanionGoalAllowed(ai, GoalDomain::Maintenance))
+        for (Item* item : ai->GetInventoryItems())
+        {
+            if (state.failedSales.count(item->GetGUID()) || !CanSellCompanionItem(ai, item))
+                continue;
+            ObjectGuid guid = item->GetGUID();
+            uint32 before = item->GetCount();
+            WorldPacket packet(CMSG_SELL_ITEM);
+            packet << vendor->GetGUID() << guid << before;
+            WorldPackets::Item::SellItem request(std::move(packet));
+            request.Read();
+            bot->GetSession()->HandleSellItemOpcode(request);
+            Item* remaining = bot->GetItemByGuid(guid);
+            uint32 after = remaining ? remaining->GetCount() : 0;
+            if (after >= before)
+                state.failedSales.insert(guid);
+            else
+            {
+                state.sold += before - after;
+                NotifyCompanionInventoryChanged(ai);
+                ObserveCompanionGoal(ai, GoalDomain::Maintenance, GoalState::Verifying,
+                    "obsolete_item_sale_confirmed", 0, before - after);
+            }
+            return true;
+        }
+    auto cleanup = InventoryCleanupStep(ai, false);
+    if (!CompanionGoalAllowed(ai, GoalDomain::Bags) ||
+        !CompanionInventory::BuyBags(CompanionGoalRequested(ai, GoalDomain::Bags), cleanup))
+        return false;
+    auto bag = ChooseBag(bot, vendor->GetVendorItems(), reserve, vendor);
+    if (!bag.item)
+        return false;
+    uint32 capacity = CompanionBagCapacity(bot);
+    uint32 before = bot->GetItemCount(bag.item, false);
+    uint32 previousVendor = bot->GetSession()->GetCurrentVendor();
+    bot->GetSession()->SetCurrentVendor(0);
+    bot->BuyItemFromVendorSlot(vendor->GetGUID(), bag.vendorSlot, bag.item,
+        1, INVENTORY_SLOT_BAG_0, bag.storageSlot);
+    bot->GetSession()->SetCurrentVendor(previousVendor);
+    if (bot->GetItemCount(bag.item, false) <= before)
+        return false;
+    if (bag.storageSlot != bag.equipSlot)
+        bot->SwapItem(uint16(INVENTORY_SLOT_BAG_0 << 8) | bag.storageSlot,
+            uint16(INVENTORY_SLOT_BAG_0 << 8) | bag.equipSlot);
+    NotifyCompanionInventoryChanged(ai);
+    if (CompanionBagCapacity(bot) > capacity)
+        ObserveCompanionGoal(ai, GoalDomain::Bags, GoalState::Verifying, "bag_equipped", 0,
+            CompanionBagCapacity(bot) - capacity);
     return true;
 }

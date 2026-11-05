@@ -14,6 +14,7 @@ extract("    void EquipOwnedBagUpgrade(" "    uint32 RepairEquipment(" "equip.in
 extract("    bool Protected(" "    uint32 FreeGeneralBagSlots(" "protection.inc")
 extract("bool CanSellCompanionItem(" "\nnamespace\n{\n    uint64 InventorySignature" "sale.inc")
 extract("    bool BagMaintenanceEligible(" "    void ConsolidateCompanionStacks(" "eligibility.inc")
+extract("bool PrepareCompanionInventory(" "bool CompanionInventoryStorageNeeded(" "prepare.inc")
 extract("    void MaintainCompanionBags(" "\n}\n\nvoid RequestCompanionTraining(" "maintenance.inc")
 add_executable(bags_test bags_test.cpp)
 target_compile_features(bags_test PRIVATE cxx_std_20)

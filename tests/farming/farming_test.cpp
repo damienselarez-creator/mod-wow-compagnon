@@ -265,6 +265,7 @@ namespace
 struct Event { };
 bool CompanionGoalPermitted(PlayerbotAI*, CompanionGoals::Domain) { return true; }
 bool CompanionGoalAllowed(PlayerbotAI*, CompanionGoals::Domain) { return true; }
+bool ServiceCompanionInventoryAt(PlayerbotAI*, Creature*, uint32) { return false; }
 std::deque<CompanionProfessionPlan> proposedPlans;
 std::vector<std::pair<uint32, uint32>> planRequests;
 void RestoreCompanionProfessionDefaults(PlayerbotAI*) { }

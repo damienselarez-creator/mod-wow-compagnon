@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include "CompanionConsumablePolicy.h"
+#include "CompanionInventoryPolicy.h"
 
 using uint8 = uint8_t;
 using uint16 = uint16_t;
@@ -171,18 +172,22 @@ struct SpellMgr
     SpellInfo const* GetSpellInfo(uint32) const { return spell; }
 } spellMgr;
 SpellMgr* sSpellMgr = &spellMgr;
-enum class GoalDomain { Bags };
+enum class GoalDomain { Bags, Equipment };
 enum class GoalState { Done, Verifying };
-struct CompanionErrandState { bool inventoryDue = false, townDue = false; };
-enum ItemUsage { ITEM_USAGE_NONE, ITEM_USAGE_VENDOR, ITEM_USAGE_AH };
+struct CompanionErrandState { bool inventoryDue = false, townDue = false, bagInventoryDue = false; };
+enum ItemUsage { ITEM_USAGE_NONE, ITEM_USAGE_VENDOR, ITEM_USAGE_AH, ITEM_USAGE_KEEP };
+struct Event { };
 struct Context
 {
     template<class T> Context* GetValue(char const*, uint32) { return this; }
-    ItemUsage Get() const { return ITEM_USAGE_NONE; }
+    ItemUsage usage = ITEM_USAGE_NONE;
+    ItemUsage Get() const { return usage; }
 };
 struct PlayerbotAI
 {
     Player bot, master;
+    uint32 equips = 0;
+    void DoSpecificAction(char const*, Event, bool) { ++equips; }
     bool managed = true, permitted = true, pendingFlight = false, requested = false;
     std::shared_ptr<CompanionErrandState> companionErrands = std::make_shared<CompanionErrandState>();
     Context context;
@@ -228,9 +233,12 @@ struct StatsWeightCalculator
 #include "protection.inc"
 bool IsCompanionCraftingStock(PlayerbotAI*, Item*) { return false; }
 #include "sale.inc"
+bool independentFarm = false;
+bool IsCompanionFarming(PlayerbotAI*) { return independentFarm; }
 #include "eligibility.inc"
 void ConsolidateCompanionStacks(PlayerbotAI*) { }
 #include "maintenance.inc"
+#include "prepare.inc"
 
 int main()
 {
@@ -325,4 +333,32 @@ int main()
     auto capacity = CompanionBagCapacity(&ai.bot);
     MaintainCompanionBags(&ai);
     assert(CompanionBagCapacity(&ai.bot) == capacity && observations == 1);
+    Item green;
+    green.proto.Class = 4; green.proto.Quality = 2;
+    assert(CanSellCompanionItem(&ai, &green));
+    green.enchantment = 1;
+    assert(CanSellCompanionItem(&ai, &green));
+    green.enchantment = 0;
+    ai.context.usage = ITEM_USAGE_KEEP;
+    assert(!CanSellCompanionItem(&ai, &green));
+    ai.context.usage = ITEM_USAGE_NONE;
+    green.proto.TotemCategory = 7;
+    assert(!CanSellCompanionItem(&ai, &green));
+    green.proto.TotemCategory = 0;
+    green.proto.Quality = 3;
+    assert(!CanSellCompanionItem(&ai, &green));
+    green.proto.Quality = 4;
+    assert(!CanSellCompanionItem(&ai, &green));
+    independentFarm = true;
+    ai.master.map = nullptr; ai.master.world = false; ai.master.alive = false; ai.master.combat = true;
+    assert(BagMaintenanceEligible(&ai));
+    ai.bot.trading = true;
+    assert(!BagMaintenanceEligible(&ai));
+    ai.bot.trading = false;
+    ai.companionErrands->bagInventoryDue = ai.companionErrands->inventoryDue = true;
+    assert(PrepareCompanionInventory(&ai) && ai.equips == 1);
+    assert(!PrepareCompanionInventory(&ai)); // No repeated inventory scan without a new event.
+    independentFarm = false;
+    assert(!BagMaintenanceEligible(&ai));
+
 }
