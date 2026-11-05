@@ -285,6 +285,7 @@ std::string CompanionGoalsContext(Player* bot)
     {
         auto work = GetCompanionFarmWorkSnapshot(ai);
         facts["farming"]["work"] = {{"gathering_skill", work.skill}, {"tracking_known", work.trackingKnown},
+            {"project_recipe", work.project}, {"tracking_spell", work.trackingSpell},
             {"tracking_active", work.trackingActive}, {"confirmed_craft_actions", work.actions},
             {"finished_products", work.products}, {"last_recipe", work.lastRecipe},
             {"last_skill", work.lastSkill}, {"skill_before", work.skillBefore}, {"skill_after", work.skillAfter}};
@@ -335,7 +336,9 @@ std::string CompanionGoalsContext(Player* bot)
         "The profession project is a bounded plan, not a completed craft or a discovered deposit. "
         "Independent farming chooses a region by profession rank, material needs and resource coverage. "
         "Survey points are potential areas, not observed or guaranteed spawns. Tracking is active only when verified. "
-        "The companion never initiates fights while farming; it defends itself, then resumes its work. "
+        "The companion defends itself and may hunt a safe creature only for missing project materials. "
+        "Hunting stops when those materials are held; it does not hunt for experience. "
+        "Creature tracking is used only if a matching spell is known. Cloth has no generic tracking spell. "
         "It can transform and craft known recipes at real workshops, equip useful products and share permitted surplus. "
         "It can leave its starting zone on the same continent; returning cancels that work. "
         "A farming assignment does not prove a harvest: use its status and confirmed_harvests. "

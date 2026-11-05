@@ -7,6 +7,9 @@
 #include "CompanionLootSources.h"
 #include "CompanionProfessions.h"
 #include "CompanionFarmRegionPolicy.h"
+#include "CompanionFarmProjectPolicy.h"
+#include "CompanionErrandPolicy.h"
+#include "AttackAction.h"
 #include "CompanionGuildBank.h"
 #include "Bag.h"
 #include "CastCustomSpellAction.h"
@@ -31,7 +34,7 @@
 namespace
 {
     enum FarmEvent : uint32 { Decision = 1, Retry, Progress, Expired, PlanDue, WorkReset, TrackingDue, BankDone };
-    enum class SourceKind : uint8 { Deposit, Creature, Survey, Workshop, Bank };
+    enum class SourceKind : uint8 { Deposit, Creature, Survey, Workshop, Bank, Vendor };
     struct FarmSource
     {
         SourceKind kind = SourceKind::Deposit;
@@ -41,6 +44,8 @@ namespace
         float x = 0, y = 0, z = 0;
         uint32 skill = 0, required = 0, level = 0;
         uint32 zone = 0, tier = 0;
+        uint32 entry = 0, creatureType = 0;
+        bool hunt = false;
         uint64 Key() const { return (uint64(kind) << 32) | spawn; }
     };
 
@@ -83,6 +88,26 @@ namespace
         return 0;
     }
 
+    uint32 FindFarmTracker(Player* bot, uint32 skill, uint32 creatureType)
+    {
+        uint32 selected = 0;
+        for (auto const& [id, known] : bot->GetSpellMap())
+        {
+            auto const* spell = sSpellMgr->GetSpellInfo(id);
+            if (!spell || known->State == PLAYERSPELL_REMOVED || !known->Active || !bot->HasSpell(id))
+                continue;
+            for (auto const& effect : spell->GetEffects())
+                if (CompanionFarm::TrackingMatches(skill, creatureType, effect.ApplyAuraName, effect.MiscValue))
+                {
+                    if (bot->HasAura(id))
+                        return id;
+                    if (!selected || id < selected)
+                        selected = id;
+                }
+        }
+        return selected;
+    }
+
     uint32 CarriedCount(PlayerbotAI* ai)
     {
         uint32 count = 0;
@@ -108,7 +133,10 @@ struct CompanionFarmingState
     EventMap events;
     bool ready = true;
     uint64 revision = UINT64_MAX;
-    bool indexed = false;
+    bool indexed = false, sitesDue = true;
+    uint32 project = 0, reserve = 0, trackingSpell = 0;
+    std::map<uint32, uint32> materialTargets;
+    std::map<uint32, double> sourceCosts;
     bool selected = false;
     bool awaitingLoot = false;
     bool corpseLooted = false;
@@ -178,8 +206,23 @@ bool CompanionFarmAttackAllowed(PlayerbotAI* ai, Unit* target)
     if (!IsCompanionFarming(ai) || !target)
         return true;
     Player* bot = ai->GetBot();
-    return CompanionFarm::DefensiveAttack(target->IsHostileTo(bot), target->IsInCombatWith(bot),
-        target->GetVictim() && target->GetVictim()->GetCharmerOrOwnerPlayerOrPlayerItself() == bot);
+    if (CompanionFarm::DefensiveAttack(target->IsHostileTo(bot), target->IsInCombatWith(bot),
+        target->GetVictim() && target->GetVictim()->GetCharmerOrOwnerPlayerOrPlayerItself() == bot))
+        return true;
+    auto const& stored = CompanionFarmRuntime(ai);
+    if (!stored || stored->revision != GetCompanionFarmAssignment(ai).revision || !stored->selected ||
+        stored->source.kind != SourceKind::Creature || !stored->source.hunt ||
+        stored->target != target->GetGUID() || !stored->project || !target->ToCreature() ||
+        target->GetCharmerOrOwnerPlayerOrPlayerItself() || !bot->IsValidAttackTarget(target))
+        return false;
+    for (auto const& [item, amount] : stored->materialTargets)
+        if (CompanionFarm::MissingMaterial(amount, bot->GetItemCount(item, false)) &&
+            (CompanionLootSources::Has(CompanionLootSourceIndex::Kind::Creature, stored->source.loot, item) ||
+                (stored->source.skill && bot->HasSkill(stored->source.skill) &&
+                    bot->GetSkillValue(stored->source.skill) >= stored->source.required &&
+                    CompanionLootSources::Has(CompanionLootSourceIndex::Kind::Skinning, stored->source.skin, item))))
+            return true;
+    return false;
 }
 
 void CancelCompanionFarmRuntime(PlayerbotAI* ai)
@@ -232,6 +275,13 @@ bool FinishCompanionFarmLoot(PlayerbotAI* ai, ObjectGuid guid)
 
 namespace
 {
+    class FarmHuntAction : public AttackAction
+    {
+    public:
+        explicit FarmHuntAction(PlayerbotAI* ai) : AttackAction(ai, "companion component hunt") { }
+        bool Engage(Unit* target) { return Attack(target); }
+    };
+
     class FarmingAction : public NewRpgBaseAction
     {
     public:
@@ -259,34 +309,43 @@ namespace
             if (bot->GetMapId() != assignment.map)
                 return Wait("assignment_map_changed", "Je dois choisir une nouvelle region de travail ici.",
                     "I need to choose a new working region on this map.");
-            RefreshPlan();
             if (!state.indexed)
                 Index();
+            RefreshPlan();
+            if (state.sitesDue)
+                BuildSites();
+            if (state.selected && (state.source.kind == SourceKind::Survey ||
+                state.source.kind == SourceKind::Deposit || state.source.hunt) && state.plan.next)
+            {
+                ClearFarmTarget(botAI, state);
+                if (SelectWork())
+                    return true;
+            }
             if (!state.selected)
             {
                 if (!HasRoom(bot) && SelectBank())
                     return true;
                 if (SelectWork())
                     return true;
+                if (SelectSupply())
+                    return true;
                 if (SelectBank())
                     return true;
                 if (!HasRoom(bot))
                     return Wait("bags_full", "Mes sacs sont pleins, je ne peux plus recolter pour le moment.",
                         "My bags are full; I cannot gather more for now.");
-                if (EnsureTracking())
-                    return true;
-                if (!SelectDefenceLoot() && !SelectVisible() && !SelectSurvey())
+                if (!SelectDefenceLoot() && !SelectVisible() && !SelectHunt() && !SelectSurvey())
                     return Wait("no_useful_profession_region", "Je n'ai pas de ressource adaptee a chercher ici. "
                         "Je garde mes materiaux pour mon artisanat.",
                         "I have no suitable resource to seek here. I am keeping my materials for crafting.");
             }
             else if (state.source.kind == SourceKind::Survey)
             {
-                if (EnsureTracking())
-                    return true;
-                if (!SelectDefenceLoot())
-                    SelectVisible();
+                if (!SelectDefenceLoot() && !SelectVisible())
+                    SelectHunt();
             }
+            if (EnsureTracking())
+                return true;
             if (state.awaitingLoot)
                 return true;
             if (state.source.kind == SourceKind::Survey)
@@ -299,8 +358,11 @@ namespace
                 }
                 return Travel("scouting_profession_region");
             }
-            WorldObject* object = state.source.kind == SourceKind::Creature ?
-                static_cast<WorldObject*>(botAI->GetCreature(state.target)) :
+            WorldObject* object = (state.source.kind == SourceKind::Creature ||
+                state.source.kind == SourceKind::Vendor) ?
+                static_cast<WorldObject*>(state.target.IsEmpty() ?
+                    ObjectAccessor::GetSpawnedCreatureByDBGUID(assignment.map, state.source.spawn) :
+                    botAI->GetCreature(state.target)) :
                 state.source.kind == SourceKind::Deposit ?
                 static_cast<WorldObject*>(botAI->GetGameObject(state.target)) :
                 static_cast<WorldObject*>(ObjectAccessor::GetSpawnedGameObjectByDBGUID(assignment.map,
@@ -312,15 +374,26 @@ namespace
                 if (!object && distance < 15.0f)
                     return Reject("observed_resource_disappeared");
                 return Travel(state.source.kind == SourceKind::Workshop ? "travelling_to_workshop" :
-                    state.source.kind == SourceKind::Bank ? "travelling_to_guild_bank" : "approaching_observed_resource");
+                    state.source.kind == SourceKind::Bank ? "travelling_to_guild_bank" :
+                    state.source.kind == SourceKind::Vendor ? "travelling_to_profession_supplier" :
+                        "approaching_observed_resource");
             }
             if (!bot->CanSeeOrDetect(object) || !bot->IsWithinLOSInMap(object) || !Safe(object))
                 return Reject("resource_unsafe_or_invisible");
             if (GameObject* go = object->ToGameObject(); go &&
                 (!go->isSpawned() || go->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE)))
                 return Reject("resource_unavailable");
-            if (Creature* creature = object->ToCreature(); creature && creature->IsAlive())
-                return Reject("farming_does_not_initiate_attacks");
+            if (Creature* creature = object->ToCreature(); creature && creature->IsAlive() &&
+                state.source.kind == SourceKind::Creature)
+            {
+                if (!CanHunt(creature) || !CompanionFarmAttackAllowed(botAI, creature))
+                    return Reject("component_hunt_no_longer_needed_or_safe");
+                if (!FarmHuntAction(botAI).Engage(creature))
+                    return Reject("native_component_attack_refused");
+                state.defenseTarget = creature->GetGUID();
+                ObserveCompanionFarming(botAI, state.revision, "hunting_required_component");
+                return true;
+            }
             if (distance > INTERACTION_DISTANCE - 2.0f)
             {
                 MoveTo(assignment.map, object->GetPositionX(), object->GetPositionY(), object->GetPositionZ(),
@@ -337,6 +410,8 @@ namespace
                 bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
                 return true;
             }
+            if (state.source.kind == SourceKind::Vendor)
+                return BuyMaterials(object->ToCreature());
             if (state.source.kind == SourceKind::Workshop)
                 return CastWork();
             if (state.source.kind == SourceKind::Bank)
@@ -386,6 +461,8 @@ namespace
         bool Reject(std::string const& reason)
         {
             state.rejected.insert(state.source.Key());
+            state.sourceCosts.clear();
+            state.planDue = state.sitesDue = true;
             if (state.source.kind == SourceKind::Survey)
                 state.visited.insert(CompanionFarm::SurveyCell(state.source.x, state.source.y));
             ClearFarmTarget(botAI, state);
@@ -435,28 +512,100 @@ namespace
             state.planDue = false;
             state.events.RescheduleEvent(PlanDue, Milliseconds(5000));
             RestoreCompanionProfessionDefaults(botAI);
-            auto plan = PlanCompanionProfession(botAI, state.rejectedCrafts);
+            auto plan = PlanCompanionProfession(botAI, state.rejectedCrafts, state.project,
+                [this](uint32 item) { return SourceCost(item); });
             uint64 skills = 0;
             for (uint32 skill : {SKILL_MINING, SKILL_HERBALISM, SKILL_SKINNING})
                 skills = skills * 997 + bot->GetPureSkillValue(skill);
-            if (skills != state.skills || plan.missing != state.plan.missing || plan.root != state.plan.root)
+            if (skills != state.skills)
                 state.indexed = false;
+            if (plan.missing != state.plan.missing || plan.root != state.plan.root)
+                state.sitesDue = true;
             state.skills = skills;
+            state.project = plan.root;
+            state.materialTargets.clear();
+            for (auto const& [item, missing] : plan.missing)
+                state.materialTargets[item] = bot->GetItemCount(item, false) + missing;
             state.plan = std::move(plan);
         }
 
-        bool Needed(uint32 loot) const
+        bool CanSkin(FarmSource const& source) const
         {
-            for (auto const& [item, quantity] : state.plan.missing)
-                if (quantity && CompanionLootSources::Has(CompanionLootSourceIndex::Kind::Gameobject, loot, item))
+            if (!source.skin || !source.skill || !bot->HasSkill(source.skill) ||
+                bot->GetSkillValue(source.skill) < source.required)
+                return false;
+            if (source.skill != SKILL_SKINNING)
+                return true;
+            for (uint32 tool : {7005u, 40772u, 40893u, 12709u, 19901u})
+                if (bot->GetItemCount(tool, false))
                     return true;
+            return false;
+        }
+
+        bool Needed(FarmSource const& source) const
+        {
+            for (auto const& [item, target] : state.materialTargets)
+                if (CompanionFarm::MissingMaterial(target, bot->GetItemCount(item, false)))
+                {
+                    auto kind = source.kind == SourceKind::Creature ? CompanionLootSourceIndex::Kind::Creature :
+                        CompanionLootSourceIndex::Kind::Gameobject;
+                    if (CompanionLootSources::Has(kind, source.loot, item) ||
+                        (source.kind == SourceKind::Creature && CanSkin(source) &&
+                            CompanionLootSources::Has(CompanionLootSourceIndex::Kind::Skinning, source.skin, item)))
+                        return true;
+                }
             return false;
         }
 
         uint32 Tier(FarmSource const& source) const
         {
-            return CompanionFarm::GatheringTier(Needed(source.loot), bot->GetPureSkillValue(source.skill),
+            if (state.project || source.kind == SourceKind::Creature)
+                return Needed(source) ? 3 : 0;
+            return CompanionFarm::GatheringTier(false, bot->GetPureSkillValue(source.skill),
                 bot->GetPureMaxSkillValue(source.skill), source.required);
+        }
+
+        double SourceCost(uint32 item)
+        {
+            if (auto it = state.sourceCosts.find(item); it != state.sourceCosts.end())
+                return it->second;
+            double cost = -1.0;
+            std::set<std::pair<uint32, uint32>> checked;
+            for (auto const& source : state.sources)
+            {
+                if (state.rejected.count(source.Key()))
+                    continue;
+                auto kind = source.kind == SourceKind::Creature ? CompanionLootSourceIndex::Kind::Creature :
+                    CompanionLootSourceIndex::Kind::Gameobject;
+                if (checked.insert({uint32(kind), source.loot}).second &&
+                    CompanionLootSources::Has(kind, source.loot, item))
+                    cost = cost < 0 ? 10.0 : std::min(cost, 10.0);
+                if (source.kind == SourceKind::Creature && CanSkin(source) &&
+                    checked.insert({uint32(CompanionLootSourceIndex::Kind::Skinning), source.skin}).second &&
+                    CompanionLootSources::Has(CompanionLootSourceIndex::Kind::Skinning, source.skin, item))
+                    cost = cost < 0 ? 20.0 : std::min(cost, 20.0);
+            }
+            if (CompanionGoalAllowed(botAI, CompanionGoals::Domain::Supplies))
+                for (auto const& vendor : state.facilities)
+                    if (vendor.kind == SourceKind::Vendor && !state.rejected.count(vendor.Key()))
+                        if (auto const* goods = sObjectMgr->GetNpcVendorItemList(vendor.entry))
+                            for (uint32 slot = 0; slot < goods->GetItemCount(); ++slot)
+                                if (auto const* offer = goods->GetItem(slot); offer && offer->item == item &&
+                                    !offer->ExtendedCost)
+                                    cost = cost < 0 ? 30.0 : std::min(cost, 30.0);
+            state.sourceCosts[item] = cost;
+            return cost;
+        }
+
+        void BuildSites()
+        {
+            state.sites.clear();
+            for (auto const& source : state.sources)
+                if (uint32 tier = Tier(source))
+                    state.sites.push_back({source.Key(), source.zone,
+                        source.kind == SourceKind::Creature ? state.plan.skill : source.skill, tier,
+                        source.x, source.y, source.z});
+            state.sitesDue = false;
         }
 
         void Index()
@@ -464,6 +613,7 @@ namespace
             state.sources.clear();
             state.sites.clear();
             state.facilities.clear();
+            state.sourceCosts.clear();
             for (auto const& [spawn, data] : sObjectMgr->GetAllGOData())
             {
                 if (data.mapid != assignment.map || !(data.phaseMask & bot->GetPhaseMask()))
@@ -477,16 +627,12 @@ namespace
                 {
                     FarmSource source{SourceKind::Deposit, uint32(spawn), object->GetLootId(), 0,
                         data.posX, data.posY, data.posZ, skill, required};
-                    source.tier = Tier(source);
-                    if (!source.tier)
-                        continue;
                     source.zone = bot->GetMap()->GetZoneId(bot->GetPhaseMask(), source.x, source.y, source.z);
                     auto const* area = sAreaTableStore.LookupEntry(source.zone);
                     if (!area || area->area_level > int32(bot->GetLevel()))
                         continue;
                     state.sources.push_back(source);
-                    state.sites.push_back({source.Key(), source.zone, source.skill, source.tier,
-                        source.x, source.y, source.z});
+
                 }
                 else if (state.facilities.size() < 4096 &&
                     (object->type == GAMEOBJECT_TYPE_SPELL_FOCUS || object->type == GAMEOBJECT_TYPE_GUILD_BANK))
@@ -495,15 +641,48 @@ namespace
                         data.posX, data.posY, data.posZ, 0, object->type == GAMEOBJECT_TYPE_SPELL_FOCUS ?
                         object->spellFocus.focusId : 0});
             }
+            for (auto const& [spawn, data] : sObjectMgr->GetAllCreatureData())
+            {
+                if (data.mapid != assignment.map || !(data.phaseMask & bot->GetPhaseMask()))
+                    continue;
+                auto const* info = sObjectMgr->GetCreatureTemplate(data.id);
+                if (!info)
+                    continue;
+                auto const* faction = sFactionTemplateStore.LookupEntry(info->faction);
+                bool friendly = faction && bot->GetFactionTemplateEntry()->IsFriendlyTo(*faction);
+                if (friendly && (info->npcflag & UNIT_NPC_FLAG_VENDOR) && state.facilities.size() < 8192)
+                {
+                    FarmSource vendor{SourceKind::Vendor, uint32(spawn), 0, 0,
+                        data.posX, data.posY, data.posZ};
+                    vendor.entry = data.id;
+                    state.facilities.push_back(vendor);
+                }
+                if (friendly || info->rank || !info->maxlevel || info->maxlevel > bot->GetLevel() ||
+                    (!info->lootid && !info->SkinLootId) || state.sources.size() >= 65536)
+                    continue;
+                FarmSource source{SourceKind::Creature, uint32(spawn), info->lootid, info->SkinLootId,
+                    data.posX, data.posY, data.posZ, info->GetRequiredLootSkill(),
+                    CompanionFarm::CorpseSkillRequirement(info->maxlevel), info->maxlevel};
+                source.zone = bot->GetMap()->GetZoneId(bot->GetPhaseMask(), source.x, source.y, source.z);
+                auto const* area = sAreaTableStore.LookupEntry(source.zone);
+                if (!area || area->area_level > int32(bot->GetLevel()))
+                    continue;
+                source.entry = data.id;
+                source.creatureType = info->type;
+                source.hunt = true;
+                state.sources.push_back(source);
+            }
+            state.sitesDue = true;
             state.indexed = true;
             state.events.RescheduleEvent(Retry, Milliseconds(300000));
         }
 
         bool EnsureTracking()
         {
-            uint32 skill = state.region.skill ? state.region.skill :
-                bot->HasSkill(SKILL_MINING) ? SKILL_MINING : bot->HasSkill(SKILL_HERBALISM) ? SKILL_HERBALISM : 0;
-            uint32 spell = skill == SKILL_MINING ? 2580 : skill == SKILL_HERBALISM ? 2383 : 0;
+            uint32 spell = FindFarmTracker(bot, state.source.skill, state.source.creatureType);
+            if (spell != state.trackingSpell)
+                state.trackingDue = true;
+            state.trackingSpell = spell;
             if (!spell || !state.trackingDue || bot->HasAura(spell))
                 return false;
             state.trackingDue = false;
@@ -586,13 +765,62 @@ namespace
             }
             state.region = region;
             auto const& site = remaining[next];
-            FarmSource source;
+            auto found = std::find_if(state.sources.begin(), state.sources.end(),
+                [&site](FarmSource const& source) { return source.Key() == site.key; });
+            if (found == state.sources.end())
+                return false;
+            FarmSource source = *found;
             source.kind = SourceKind::Survey;
-            source.x = site.x;
-            source.y = site.y;
-            source.z = site.z;
             Start(source);
             ObserveCompanionFarming(botAI, state.revision, "profession_region_selected", 0, region.zone);
+            return true;
+        }
+
+        bool CanHunt(Creature* creature)
+        {
+            if (!creature || !creature->IsAlive() || !bot->IsValidAttackTarget(creature) ||
+                !bot->CanSeeOrDetect(creature) || creature->HasBreakableByDamageCrowdControlAura())
+                return false;
+            auto const* info = creature->GetCreatureTemplate();
+            float mana = bot->getPowerType() == POWER_MANA ? bot->GetPowerPct(POWER_MANA) : 100.0f;
+            return CompanionFarm::HuntSafe(bot->GetLevel(), creature->GetLevel(), info->rank,
+                bot->GetHealthPct(), mana, creature->hasLootRecipient(),
+                creature->GetCharmerOrOwnerPlayerOrPlayerItself() != nullptr, creature->IsInCombat()) && Safe(creature);
+        }
+
+        bool SelectHunt()
+        {
+            if (!state.project || state.materialTargets.empty())
+                return false;
+            std::list<Unit*> units;
+            Acore::AnyUnitInObjectRangeCheck check(bot, 100.0f);
+            Acore::UnitListSearcher<Acore::AnyUnitInObjectRangeCheck> search(bot, units, check);
+            Cell::VisitObjects(bot, search, 100.0f);
+            FarmSource best;
+            ObjectGuid guid;
+            float distance = std::numeric_limits<float>::max();
+            for (Unit* unit : units)
+                if (Creature* creature = unit->ToCreature(); CanHunt(creature))
+                {
+                    auto const* info = creature->GetCreatureTemplate();
+                    FarmSource source{SourceKind::Creature, uint32(creature->GetSpawnId()), info->lootid,
+                        info->SkinLootId, creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ(),
+                        info->GetRequiredLootSkill(), CompanionFarm::CorpseSkillRequirement(creature->GetLevel())};
+                    if (!Needed(source) || state.rejected.count(source.Key()))
+                        continue;
+                    if (float candidate = bot->GetDistance(creature); candidate < distance)
+                    {
+                        best = source;
+                        best.creatureType = info->type;
+                        best.hunt = true;
+                        guid = creature->GetGUID();
+                        distance = candidate;
+                    }
+                }
+            if (guid.IsEmpty())
+                return false;
+            Start(best, guid);
+            ObserveCompanionFarming(botAI, state.revision, "required_component_target_observed");
             return true;
         }
 
@@ -688,7 +916,10 @@ namespace
                     state.events.RescheduleEvent(WorkReset, Milliseconds(300000));
                 ++state.actions;
                 if (!state.craftIntermediate)
+                {
                     ++state.products;
+                    state.project = 0;
+                }
                 if (!state.craftPrimary)
                     ++state.secondary;
                 state.lastRecipe = state.craftSpell;
@@ -706,6 +937,82 @@ namespace
             ObserveCompanionFarming(botAI, state.revision, completed ? "craft_confirmed" : "craft_not_created");
             state.craftSpell = 0;
             state.planDue = true;
+            return true;
+        }
+
+        struct SupplyPurchase
+        {
+            uint32 item = 0, slot = 0, batches = 0;
+        };
+
+        SupplyPurchase ChooseSupply(VendorItemData const* goods, Creature* vendor = nullptr)
+        {
+            if (!goods || !CompanionGoalAllowed(botAI, CompanionGoals::Domain::Supplies))
+                return {};
+            for (uint32 slot = 0; slot < goods->GetItemCount(); ++slot)
+            {
+                auto const* offer = goods->GetItem(slot);
+                auto const* item = offer ? sObjectMgr->GetItemTemplate(offer->item) : nullptr;
+                if (!item || offer->ExtendedCost || item->BuyPrice < 0 || !item->BuyCount ||
+                    bot->CanUseItem(item) != EQUIP_ERR_OK || SourceCost(item->ItemId) < 30.0)
+                    continue;
+                auto found = state.materialTargets.find(item->ItemId);
+                if (found == state.materialTargets.end())
+                    continue;
+                uint32 held = bot->GetItemCount(item->ItemId, false);
+                uint32 needed = CompanionFarm::MissingMaterial(found->second, held);
+                if (!needed)
+                    continue;
+                float discount = vendor ? bot->GetReputationPriceDiscount(vendor) : 1.0f;
+                uint32 price = uint32(std::ceil(item->BuyPrice * discount));
+                uint32 available = offer->maxcount ? (vendor ? vendor->GetVendorItemCurrentCount(offer) :
+                    offer->maxcount) : std::numeric_limits<uint32>::max();
+                uint32 batches = CompanionErrands::SupplyBatches(held, held + std::min(needed, 20u),
+                    item->BuyCount, price, bot->GetMoney(), state.reserve, available);
+                ItemPosCountVec destination;
+                if (batches && bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, destination, item->ItemId,
+                    batches * item->BuyCount) == EQUIP_ERR_OK)
+                    return {item->ItemId, slot, batches};
+            }
+            return {};
+        }
+
+        bool SelectSupply()
+        {
+            FarmSource const* best = nullptr;
+            float distance = std::numeric_limits<float>::max();
+            for (auto const& vendor : state.facilities)
+                if (vendor.kind == SourceKind::Vendor && !state.rejected.count(vendor.Key()) &&
+                    ChooseSupply(sObjectMgr->GetNpcVendorItemList(vendor.entry)).item)
+                    if (float candidate = bot->GetDistance(vendor.x, vendor.y, vendor.z); candidate < distance)
+                    {
+                        best = &vendor;
+                        distance = candidate;
+                    }
+            if (!best)
+                return false;
+            Start(*best);
+            return true;
+        }
+
+        bool BuyMaterials(Creature* vendor)
+        {
+            if (!vendor || !bot->GetNPCIfCanInteractWith(vendor->GetGUID(), UNIT_NPC_FLAG_VENDOR))
+                return Reject("profession_supplier_unavailable");
+            auto purchase = ChooseSupply(vendor->GetVendorItems(), vendor);
+            if (!purchase.item)
+                return Reject("profession_supply_not_available_or_affordable");
+            uint32 before = bot->GetItemCount(purchase.item, false);
+            uint32 previousVendor = bot->GetSession()->GetCurrentVendor();
+            bot->GetSession()->SetCurrentVendor(0);
+            bot->BuyItemFromVendorSlot(vendor->GetGUID(), purchase.slot, purchase.item,
+                uint8(purchase.batches), NULL_BAG, NULL_SLOT);
+            bot->GetSession()->SetCurrentVendor(previousVendor);
+            if (bot->GetItemCount(purchase.item, false) <= before)
+                return Reject("native_profession_purchase_not_confirmed");
+            ClearFarmTarget(botAI, state);
+            state.planDue = true;
+            ObserveCompanionFarming(botAI, state.revision, "profession_material_purchase_confirmed");
             return true;
         }
 
@@ -770,7 +1077,9 @@ CompanionFarmWorkSnapshot GetCompanionFarmWorkSnapshot(PlayerbotAI* ai)
     result.lastSkill = state->lastSkill;
     result.skillBefore = state->lastSkillBefore;
     result.skillAfter = state->lastSkillAfter;
-    uint32 spell = result.skill == SKILL_MINING ? 2580 : result.skill == SKILL_HERBALISM ? 2383 : 0;
+    result.project = state->project;
+    result.trackingSpell = state->trackingSpell;
+    uint32 spell = state->trackingSpell;
     result.trackingKnown = spell && ai->GetBot()->HasSpell(spell);
     result.trackingActive = spell && ai->GetBot()->HasAura(spell);
     return result;
@@ -798,6 +1107,7 @@ void UpdateCompanionFarming(PlayerbotAI* ai, uint32_t elapsed)
         RequestCompanionTraining(ai);
         stored = std::make_shared<CompanionFarmingState>();
         stored->revision = assignment.revision;
+        stored->reserve = bot->GetMoney() / 5;
     }
     if (!FarmOwner(ai))
     {

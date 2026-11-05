@@ -252,6 +252,22 @@ void TestProfessionPlans()
     self.counts[10] = 0;
     plan = PlanCompanionProfession(&ai, {});
     assert(plan.root == 502 && !plan.next && plan.missing.at(5) == 6);
+    auto available = [](uint32 item) { return item == 5 ? 10.0 : -1.0; };
+    plan = PlanCompanionProfession(&ai, {}, 502, available);
+    assert(plan.root == 502 && !plan.next && plan.missing.at(5) == 6);
+    // A component with no verified acquisition source must not drive a farming project.
+    assert(!PlanCompanionProfession(&ai, {}, 502, [](uint32) { return -1.0; }).root);
+    recipe(504, 11, 5, 1, 164);
+    objectMgr.items[11] = {11, ITEM_CLASS_ARMOR};
+    ai.context.usages[11] = ITEM_USAGE_EQUIP;
+    self.spells[504] = &known;
+    assert(PlanCompanionProfession(&ai, {}, 0, available).root == 504);
+    assert(PlanCompanionProfession(&ai, {}, 502, available).root == 502);
+    self.counts[5] = 2;
+    plan = PlanCompanionProfession(&ai, {}, 502, available);
+    assert(plan.root == 502 && plan.next == 500 && plan.missing.at(5) == 4);
+    self.spells.erase(504);
+    spellMgr.spells.erase(504);
     self.counts[5] = 6;
     plan = PlanCompanionProfession(&ai, {500});
     assert(plan.next != 500); // A failed native recipe is not retried in a tight loop.

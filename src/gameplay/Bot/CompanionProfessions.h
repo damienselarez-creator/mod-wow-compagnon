@@ -5,6 +5,7 @@
 #define COMPANION_PROFESSIONS_H
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <set>
 
@@ -27,6 +28,8 @@ inline bool CompanionCraftBudgetAvailable(uint32_t products, uint32_t actions, u
 
 void RestoreCompanionProfessionDefaults(PlayerbotAI* ai);
 CompanionProfessionPlan PlanCompanionProfession(PlayerbotAI* ai, std::set<uint32_t> const& rejected);
+CompanionProfessionPlan PlanCompanionProfession(PlayerbotAI* ai, std::set<uint32_t> const& rejected,
+    uint32_t preferredRoot, std::function<double(uint32_t)> const& sourceCost);
 CompanionProfessionPlan GetCompanionProfessionPlan(PlayerbotAI* ai);
 
 #endif

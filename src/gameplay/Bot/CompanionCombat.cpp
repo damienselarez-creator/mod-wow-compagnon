@@ -173,7 +173,8 @@ float CompanionRescueUrgency(PlayerbotAI* ai, Unit* enemy)
 
 bool CompanionCombatSpellAllowed(PlayerbotAI* ai, Unit* target, SpellInfo const* info)
 {
-    if (IsCompanionFarming(ai) && info && !ai->GetBot()->IsInCombat())
+    if (IsCompanionFarming(ai) && info && !ai->GetBot()->IsInCombat() &&
+        (!target || !CompanionFarmAttackAllowed(ai, target)))
         for (auto const& effect : info->GetEffects())
             if (DamageEffect(effect))
                 return false;

@@ -1,6 +1,8 @@
 #include "CompanionFarmDialogue.h"
 #include "CompanionGoalStore.h"
 #include "CompanionFarmRegionPolicy.h"
+#include "CompanionFarmProjectPolicy.h"
+#include "CompanionLootSources.h"
 #include "CompanionProfessions.h"
 #include <algorithm>
 #include <cassert>
@@ -61,12 +63,32 @@ struct Unit
     Player* owner = nullptr;
     bool combatWithBot = false;
     bool hostile = true;
+    bool creature = true;
+    Unit* ToCreature() { return creature ? this : nullptr; }
     bool IsHostileTo(Player*) const { return hostile; }
     ObjectGuid GetGUID() const { return guid; }
     Unit* GetVictim() { return victim; }
     Player* GetCharmerOrOwnerPlayerOrPlayerItself() { return owner; }
     bool IsInCombatWith(Player*) { return combatWithBot; }
 };
+constexpr uint32 PLAYERSPELL_REMOVED = 1;
+struct KnownSpell { uint32 State = 0; bool Active = true; };
+struct Effect { uint32 ApplyAuraName = 0; int32_t MiscValue = 0; };
+struct SpellInfo
+{
+    std::vector<Effect> effects;
+    auto const& GetEffects() const { return effects; }
+};
+struct SpellMgr
+{
+    std::map<uint32, SpellInfo> spells{{2580, {{{45, 3}}}}, {2383, {{{45, 2}}}}, {1494, {{{44, 1}}}};
+    SpellInfo const* GetSpellInfo(uint32 id) const
+    { auto it = spells.find(id); return it == spells.end() ? nullptr : &it->second; }
+} spellMgr;
+auto* sSpellMgr = &spellMgr;
+CompanionLootSourceIndex lootIndex;
+bool CompanionLootSources::Has(CompanionLootSourceIndex::Kind kind, uint32 entry, uint32 item)
+{ return lootIndex.Has(kind, entry, item); }
 struct Player : Unit
 {
     PlayerbotAI* ai = nullptr;
@@ -106,9 +128,19 @@ struct Player : Unit
     bool HasSkill(int skill) const { return skill == SKILL_SKINNING && skin; }
     uint32 GetPureSkillValue(uint32 skill) { return skills[skill]; }
     uint32 GetGuildId() const { return guild; }
+    uint32 GetMoney() const { return 1000; }
+    uint32 GetSkillValue(uint32 skill) { return skills[skill]; }
+    bool IsValidAttackTarget(Unit*) const { return true; }
     uint32 GetItemCount(uint32 item, bool) { return itemCounts[item]; }
     bool HasSpell(uint32 spell) const { return spells.count(spell); }
     bool HasAura(uint32 spell) const { return auras.count(spell); }
+    std::map<uint32, KnownSpell*> GetSpellMap() const
+    {
+        static KnownSpell known;
+        std::map<uint32, KnownSpell*> result;
+        for (uint32 id : spells) result[id] = &known;
+        return result;
+    }
     bool isMoving() const { return moving; }
     bool IsNonMeleeSpellCast(bool) const { return false; }
     bool GetTradeData() const { return false; }
@@ -176,6 +208,7 @@ void ObserveCompanionFarming(PlayerbotAI*, uint64_t, std::string const&, uint32_
 namespace
 {
 #include "farm_owner.inc"
+#include "tracker_lookup.inc"
 #include "carried.inc"
 }
 #include "state.inc"
@@ -301,6 +334,34 @@ int main(int argc, char** argv)
     auto& state = *ai.runtime;
     state.target = neutral.guid;
     assert(!CompanionFarmAttackAllowed(&ai, &neutral)); // A selected target never authorizes an attack.
+    assert(TrackingMatches(SKILL_MINING, 0, 45, 3));
+    assert(!TrackingMatches(SKILL_MINING, 0, 44, 3));
+    assert(TrackingMatches(393, 1, 44, 1));
+    assert(!TrackingMatches(197, 0, 44, 7)); // No invented cloth tracking spell.
+    assert(HuntSafe(21, 20, 0, 90, 90, false, false, false));
+    assert(!HuntSafe(21, 22, 0, 90, 90, false, false, false));
+    assert(!HuntSafe(21, 20, 1, 90, 90, false, false, false));
+    assert(!HuntSafe(21, 20, 0, 50, 90, false, false, false));
+    assert(!HuntSafe(21, 20, 0, 90, 20, false, false, false));
+    assert(!HuntSafe(21, 20, 0, 90, 90, true, false, false));
+    state.project = 502;
+    state.source.kind = SourceKind::Creature;
+    state.source.hunt = true;
+    state.source.loot = 100;
+    state.materialTargets[2592] = 2;
+    state.selected = true;
+    lootIndex.Add(CompanionLootSourceIndex::Kind::Creature, 100, {2592, 0, 100, false, 1, 0, 1});
+    assert(CompanionFarmAttackAllowed(&ai, &neutral));
+    ai.bot.itemCounts[2592] = 2;
+    assert(!CompanionFarmAttackAllowed(&ai, &neutral)); // Stop hunting at the project quantity.
+    ai.bot.itemCounts.clear();
+    neutral.creature = false;
+    assert(!CompanionFarmAttackAllowed(&ai, &neutral)); // A player is never a material target.
+    neutral.creature = true;
+    state.project = 0;
+    state.source.hunt = false;
+    state.materialTargets.clear();
+    state.source.kind = SourceKind::Deposit;
     state.selected = state.awaitingLoot = true;
     state.before = 3;
     Item materials{5};
@@ -328,11 +389,15 @@ int main(int argc, char** argv)
     FarmWorkFixture work{&ai, &ai.bot, state};
     ai.bot.spells.insert(2580);
     state.trackingDue = true;
-    state.region.skill = SKILL_MINING;
+    state.region.skill = state.source.skill = SKILL_MINING;
     assert(work.EnsureTracking() && ai.casts == 1);
     state.trackingDue = true;
     ai.bot.auras.insert(2580);
     assert(!work.EnsureTracking() && ai.casts == 1); // No repeated cast of an active tracking aura.
+    assert(FindFarmTracker(&ai.bot, SKILL_MINING, 1) == 0);
+    ai.bot.spells.insert(1494);
+    assert(FindFarmTracker(&ai.bot, SKILL_MINING, 1) == 1494);
+    assert(FindFarmTracker(&ai.bot, 197, 0) == 0);
     state.craftSpell = 2657;
     state.craftSkill = SKILL_MINING;
     state.skillBefore = 7;

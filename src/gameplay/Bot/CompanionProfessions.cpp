@@ -25,6 +25,12 @@ void RestoreCompanionProfessionDefaults(PlayerbotAI* ai)
 
 CompanionProfessionPlan PlanCompanionProfession(PlayerbotAI* ai, std::set<uint32_t> const& rejected)
 {
+    return PlanCompanionProfession(ai, rejected, 0, {});
+}
+
+CompanionProfessionPlan PlanCompanionProfession(PlayerbotAI* ai, std::set<uint32_t> const& rejected,
+    uint32_t preferredRoot, std::function<double(uint32_t)> const& sourceCost)
+{
     CompanionProfessionPlan result;
     if (!IsCompanionInventoryManaged(ai) || !CompanionGoalAllowed(ai, CompanionGoals::Domain::Crafting))
         return result;
@@ -79,9 +85,11 @@ CompanionProfessionPlan PlanCompanionProfession(PlayerbotAI* ai, std::set<uint32
     std::set<uint32> intermediates;
     for (auto const& recipe : recipes)
         intermediates.insert(recipe.item);
-    SelfbotCraft::Planner planner(recipes, [&intermediates](uint32 item)
+    SelfbotCraft::Planner planner(recipes, [&intermediates, &sourceCost](uint32 item)
     {
-        return intermediates.count(item) ? -1.0 : 10.0;
+        if (intermediates.count(item))
+            return -1.0;
+        return sourceCost ? sourceCost(item) : 10.0;
     });
     uint32 best = 0;
     double bestCost = 0;
@@ -122,6 +130,10 @@ CompanionProfessionPlan PlanCompanionProfession(PlayerbotAI* ai, std::set<uint32
                 candidate.missing[step.item] += step.quantity;
             else if (!candidate.next && crafting.AcceptSpell(sSpellMgr->GetSpellInfo(step.spell)))
                 candidate.next = step.spell;
+        // Keep the same feasible project through gathering and intermediate transformations.
+        // A new choice is needed only after completion, invalidation or loss of an acquisition source.
+        if (candidate.root == preferredRoot)
+            return candidate;
         if (score->second > best || (score->second == best && plan.cost < bestCost))
         {
             best = score->second;
@@ -136,6 +148,8 @@ CompanionProfessionPlan PlanCompanionProfession(PlayerbotAI* ai, std::set<uint32
             ready = std::move(candidate);
         }
     }
+    if (sourceCost)
+        return result;
     // Prefer work actually possible now; retain the main project's material needs during secondary work.
     if (ready.next)
     {
