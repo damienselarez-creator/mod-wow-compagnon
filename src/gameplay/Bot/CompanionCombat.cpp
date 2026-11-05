@@ -188,7 +188,7 @@ bool CompanionCombatSpellAllowed(PlayerbotAI* ai, Unit* target, SpellInfo const*
         else if (!CompanionFarmAttackAllowed(ai, target))
             return false;
     }
-    if (!RefinedCompanionCombat(ai) || !target || !info)
+    if ((!RefinedCompanionCombat(ai) && !IsCompanionFarming(ai)) || !target || !info)
         return true;
     Player* bot = ai->GetBot();
     if (!target->IsInWorld() || target->GetMap() != bot->GetMap() ||
@@ -230,7 +230,9 @@ bool CompanionCombatSpellAllowed(PlayerbotAI* ai, Unit* target, SpellInfo const*
         GuidVector const nearby = ai->GetAiObjectContext()->GetValue<GuidVector>("nearest hostile npcs")->Get();
         for (ObjectGuid const guid : nearby)
             if (Unit* enemy = ai->GetUnit(guid); enemy && enemy->IsAlive() && enemy->GetMap() == bot->GetMap() &&
-                (enemy->GetPhaseMask() & bot->GetPhaseMask()) && enemy->HasBreakableByDamageCrowdControlAura() &&
+                (enemy->GetPhaseMask() & bot->GetPhaseMask()) &&
+                (enemy->HasBreakableByDamageCrowdControlAura() ||
+                    (IsCompanionFarming(ai) && !CompanionFarmAttackAllowed(ai, enemy))) &&
                 center->GetDistance(enemy) <= radius + enemy->GetCombatReach())
                 return false;
     }

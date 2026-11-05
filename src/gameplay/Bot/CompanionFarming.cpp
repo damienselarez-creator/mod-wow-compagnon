@@ -133,7 +133,7 @@ struct CompanionFarmingState
     EventMap events;
     bool ready = true;
     uint64 revision = UINT64_MAX;
-    bool indexed = false, sitesDue = true;
+    bool indexed = false, sitesDue = true, suppliesAllowed = false;
     uint32 project = 0, reserve = 0, trackingSpell = 0;
     std::map<uint32, uint32> materialTargets;
     std::map<uint32, double> sourceCosts;
@@ -314,6 +314,18 @@ namespace
             RefreshPlan();
             if (state.sitesDue)
                 BuildSites();
+            if (state.selected && !state.awaitingLoot &&
+                ((state.source.kind == SourceKind::Deposit && state.project) || state.source.hunt))
+            {
+                FarmSource resource = state.source;
+                if (resource.kind == SourceKind::Survey)
+                    resource.kind = resource.hunt ? SourceKind::Creature : SourceKind::Deposit;
+                if (!Needed(resource))
+                {
+                    ClearFarmTarget(botAI, state);
+                    ObserveCompanionFarming(botAI, state.revision, "project_component_already_covered");
+                }
+            }
             if (state.selected && (state.source.kind == SourceKind::Survey ||
                 state.source.kind == SourceKind::Deposit || state.source.hunt) && state.plan.next)
             {
@@ -512,6 +524,10 @@ namespace
             state.planDue = false;
             state.events.RescheduleEvent(PlanDue, Milliseconds(5000));
             RestoreCompanionProfessionDefaults(botAI);
+            bool supplies = CompanionGoalAllowed(botAI, CompanionGoals::Domain::Supplies);
+            if (supplies != state.suppliesAllowed)
+                state.sourceCosts.clear();
+            state.suppliesAllowed = supplies;
             auto plan = PlanCompanionProfession(botAI, state.rejectedCrafts, state.project,
                 [this](uint32 item) { return SourceCost(item); });
             uint64 skills = 0;
@@ -521,6 +537,9 @@ namespace
                 state.indexed = false;
             if (plan.missing != state.plan.missing || plan.root != state.plan.root)
                 state.sitesDue = true;
+            if (plan.root != state.plan.root || plan.next != state.plan.next || plan.missing != state.plan.missing)
+                LOG_INFO("playerbots.companion", "[FarmProject] {} root={} skill={} next={} missing_types={}",
+                    bot->GetName(), plan.root, plan.skill, plan.next, plan.missing.size());
             state.skills = skills;
             state.project = plan.root;
             state.materialTargets.clear();

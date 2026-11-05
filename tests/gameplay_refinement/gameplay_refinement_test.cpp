@@ -204,7 +204,8 @@ struct PlayerbotAI
 bool IsCompanionInventoryManaged(PlayerbotAI* ai) { return ai->managed; }
 bool farming = false, farmAttack = true;
 bool IsCompanionFarming(PlayerbotAI*) { return farming; }
-bool CompanionFarmAttackAllowed(PlayerbotAI*, Unit*) { return farmAttack; }
+Unit* excludedFarmTarget = nullptr;
+bool CompanionFarmAttackAllowed(PlayerbotAI*, Unit* target) { return farmAttack && target != excludedFarmTarget; }
 #include "combat.inc"
 struct Event { };
 #define AI_VALUE(type, name) target
@@ -273,11 +274,13 @@ int main()
     assert(!CompanionCombatSpellAllowed(&ai, &human, &damage));
     assert(!CompanionCombatSpellAllowed(&ai, &bot, &damage));
     farmAttack = true;
+    enemy.cc = false;
     bot.combat = true;
     assert(CompanionCombatSpellAllowed(&ai, &enemy, &damage));
     farming = false;
     bot.combat = false;
     sPlayerbotAIConfig.companionCombatRefinement = true;
+    enemy.cc = true;
     SpellInfo area = damage;
     area.Effects[0].TargetA = {true, TARGET_UNIT_SRC_AREA_ENEMY};
     area.Effects[0].radius = 10;
@@ -285,6 +288,14 @@ int main()
     assert(!CompanionCombatSpellAllowed(&ai, &bot, &area));
     enemy.x = 20;
     assert(CompanionCombatSpellAllowed(&ai, &bot, &area));
+    farming = true; bot.combat = true; enemy.cc = false; enemy.x = 8;
+    excludedFarmTarget = &enemy;
+    sPlayerbotAIConfig.companionCombatRefinement = false;
+    assert(!CompanionCombatSpellAllowed(&ai, &bot, &area));
+    excludedFarmTarget = nullptr;
+    assert(CompanionCombatSpellAllowed(&ai, &bot, &area));
+    farming = false; bot.combat = false; enemy.cc = true;
+    sPlayerbotAIConfig.companionCombatRefinement = true;
     enemy.x = 0; enemy.phase = 2;
     assert(CompanionCombatSpellAllowed(&ai, &bot, &area));
     enemy.phase = 1;

@@ -22,6 +22,7 @@ using Milliseconds = std::chrono::milliseconds;
 constexpr int BOT_STATE_NON_COMBAT = 0, SKILL_SKINNING = 393, SKILL_MINING = 186, SKILL_HERBALISM = 182;
 constexpr int GAMEOBJECT_TYPE_GUILD_BANK = 34;
 struct GameObject { float x = 0; } bankObject;
+struct VendorItemData { };
 struct ObjectGuid
 {
     uint32 value = 0;
@@ -30,6 +31,14 @@ struct ObjectGuid
     uint32 GetCounter() const { return value; }
     void Clear() { value = 0; }
 };
+struct Creature
+{
+    ObjectGuid guid{70};
+    VendorItemData goods;
+    ObjectGuid GetGUID() const { return guid; }
+    VendorItemData const* GetVendorItems() const { return &goods; }
+};
+constexpr uint32 UNIT_NPC_FLAG_VENDOR = 128, NULL_BAG = 255, NULL_SLOT = 255;
 struct EventMap
 {
     uint64 now = 0;
@@ -49,6 +58,9 @@ struct Session
 {
     bool logout = false;
     uint32 account = 1;
+    uint32 vendor = 7;
+    uint32 GetCurrentVendor() const { return vendor; }
+    void SetCurrentVendor(uint32 value) { vendor = value; }
     bool IsLoggingOut() const { return logout; }
     uint32 GetAccountId() const { return account; }
 };
@@ -104,7 +116,8 @@ struct Player : Unit
     uint32 map = 0, zone = 85, phase = 1;
     float x = 50, y = 60, z = 10;
     bool world = true, alive = true, combat = false, teleport = false, taxi = false, skin = false;
-    bool moving = false, canUseBank = true;
+    bool moving = false, canUseBank = true, canUseVendor = true, purchaseSucceeds = true;
+    uint32 purchases = 0;
     uint32 guild = 1;
     std::map<uint32, uint32> skills, itemCounts;
     std::set<uint32> spells, auras;
@@ -137,6 +150,9 @@ struct Player : Unit
     uint32 GetMoney() const { return 1000; }
     uint32 GetSkillValue(uint32 skill) { return skills[skill]; }
     bool IsValidAttackTarget(Unit*) const { return true; }
+    bool GetNPCIfCanInteractWith(ObjectGuid, int) const { return canUseVendor; }
+    void BuyItemFromVendorSlot(ObjectGuid, uint32, uint32 item, uint8 quantity, uint32, uint32)
+    { ++purchases; if (purchaseSucceeds) itemCounts[item] += quantity; }
     uint32 GetItemCount(uint32 item, bool) { return itemCounts[item]; }
     bool HasSpell(uint32 spell) const { return spells.count(spell); }
     bool HasAura(uint32 spell) const { return auras.count(spell); }
@@ -229,6 +245,11 @@ struct FarmWorkFixture
     Player* bot;
     CompanionFarmingState& state;
 #include "work_finish.inc"
+    struct Purchase { uint32 item = 0, slot = 0, batches = 0; } purchase;
+    uint32 failures = 0;
+    Purchase ChooseSupply(VendorItemData const*, Creature*) { return purchase; }
+    bool Reject(char const*) { ++failures; return true; }
+#include "supply_buy.inc"
 #include "tracking.inc"
 };
 struct Enabled { bool load() const { return true; } } enabled;
@@ -420,6 +441,19 @@ int main(int argc, char** argv)
     state.craftSpell = 2657;
     assert(work.FinishCraft());
     assert(state.actions == 1 && state.rejectedCrafts.count(2657)); // Refused cast creates no success.
+
+    Creature vendor;
+    work.purchase = {2320, 4, 3};
+    assert(work.BuyMaterials(&vendor));
+    assert(ai.bot.itemCounts[2320] == 3 && ai.bot.purchases == 1 && ai.bot.session.vendor == 7);
+    assert(GetCompanionFarmAssignment(&ai).status == "profession_material_purchase_confirmed");
+    ai.bot.purchaseSucceeds = false;
+    assert(work.BuyMaterials(&vendor));
+    assert(work.failures == 1 && ai.bot.itemCounts[2320] == 3 && ai.bot.session.vendor == 7);
+    ai.bot.canUseVendor = false;
+    assert(work.BuyMaterials(&vendor));
+    assert(ai.bot.purchases == 2 && work.failures == 2);
+    ai.bot.canUseVendor = true;
 
     state.target = neutral.guid;
     state.selected = state.awaitingLoot = true;
