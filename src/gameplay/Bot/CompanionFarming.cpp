@@ -1448,6 +1448,7 @@ void UpdateCompanionFarming(PlayerbotAI* ai, uint32_t elapsed)
         state.planDue = state.ready = true;
     }
     state.observedMoney = money;
+    state.events.Update(elapsed);
     if (state.wasInCombat && !bot->IsInCombat())
     {
         state.ready = state.planDue = state.trackingDue = true;
@@ -1458,7 +1459,6 @@ void UpdateCompanionFarming(PlayerbotAI* ai, uint32_t elapsed)
     if (bot->IsInCombat())
         if (Unit* victim = bot->GetVictim(); victim && CompanionFarmAttackAllowed(ai, victim))
             state.defenseTarget = victim->GetGUID();
-    state.events.Update(elapsed);
     while (uint32 event = state.events.ExecuteEvent())
         if (event == Decision)
             state.ready = true;
