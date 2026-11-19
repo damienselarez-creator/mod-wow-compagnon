@@ -24,6 +24,7 @@
 #include "MotionMaster.h"
 #include "NearestGameObjects.h"
 #include "NewRpgBaseAction.h"
+#include "NonCombatActions.h"
 #include "PlayerbotSpellRepository.h"
 #include "Playerbots.h"
 #include "World.h"
@@ -139,6 +140,8 @@ struct CompanionFarmingState
     uint64 revision = UINT64_MAX;
     bool indexed = false, sitesDue = true, suppliesAllowed = false, territoryExhausted = false;
     bool awayForResources = false;
+    bool recovering = false, wasInCombat = false;
+    uint32 supplyShortfall = 0, supplyItem = 0;
     uint32 originZone = 0;
     float originX = 0, originY = 0;
     uint32 project = 0, reserve = 0, trackingSpell = 0, observedMoney = 0;
@@ -332,6 +335,8 @@ namespace
             if (bot->GetMapId() != assignment.map)
                 return Wait("assignment_map_changed", "Je dois choisir une nouvelle region de travail ici.",
                     "I need to choose a new working region on this map.");
+            if (Recover())
+                return true;
             if (PrepareCompanionInventory(botAI))
             {
                 state.planDue = true;
@@ -462,6 +467,41 @@ namespace
         CompanionFarmingState& state;
         CompanionFarm::Assignment assignment;
 
+        bool Recover()
+        {
+            float mana = bot->getPowerType() == POWER_MANA ? bot->GetPowerPct(POWER_MANA) : 100.0f;
+            if (!CompanionFarm::RecoveryNeeded(state.recovering, bot->GetHealthPct(), mana))
+            {
+                if (state.recovering)
+                {
+                    state.route = {};
+                    state.events.RescheduleEvent(Progress, Milliseconds(CompanionFarm::RouteProgress::Timeout));
+                }
+                state.recovering = false;
+                return false;
+            }
+            if (!Safe(bot))
+            {
+                state.recovering = false;
+                return false;
+            }
+            state.recovering = true;
+            bot->StopMoving();
+            bot->GetMotionMaster()->Clear();
+            if (bot->IsMounted())
+                bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+            ObserveCompanionFarming(botAI, state.revision, "recovering_before_work");
+            EatAction food(botAI);
+            DrinkAction drink(botAI);
+            if (bot->GetHealthPct() < 90.0f && !bot->HasAuraType(SPELL_AURA_MOD_REGEN) &&
+                food.isPossible() && food.isUseful() && food.Execute(Event()))
+                return true;
+            if (mana < 70.0f && !bot->HasAuraType(SPELL_AURA_MOD_POWER_REGEN) &&
+                drink.isPossible() && drink.isUseful() && drink.Execute(Event()))
+                return true;
+            return true;
+        }
+
         bool Wait(std::string const& reason, char const* french, char const* english)
         {
             if (state.selected)
@@ -533,10 +573,25 @@ namespace
                 [this](FarmSource const& source) { return Needed(source); });
         }
 
+        bool GatheringRoom()
+        {
+            if (HasRoom(bot))
+                return true;
+            for (auto const& [item, target] : state.materialTargets)
+                if (CompanionFarm::MissingMaterial(target, bot->GetItemCount(item, false)))
+                {
+                    ItemPosCountVec destination;
+                    if (bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, destination, item, 1) == EQUIP_ERR_OK)
+                        return true;
+                }
+            return false;
+        }
+
         // Return true only when the decision already consumed this action tick.
         bool PrepareDestination()
         {
             bool gathering = CollectingMaterials();
+            bool room = GatheringRoom();
             if (state.selected && state.source.kind == SourceKind::Workshop &&
                 (state.plan.next != state.craftSpell ||
                     (gathering && !botAI->CanCastSpell(state.craftSpell, bot))))
@@ -563,20 +618,24 @@ namespace
             }
             if (!state.selected)
             {
-                if (!HasRoom(bot) && SelectInventoryService())
+                if (!room && SelectInventoryService())
                     return true;
-                if (!HasRoom(bot) && SelectBank())
+                if (!room && SelectBank())
                     return true;
-                if (gathering && HasRoom(bot) &&
+                if (gathering && room &&
                     (SelectDefenceLoot() || SelectVisible() || SelectHunt() || SelectSurvey()))
                     return false;
                 if (SelectWork())
                     return true;
                 if (SelectSupply())
                     return true;
+                if (!gathering && state.supplyShortfall)
+                    return Wait("awaiting_profession_supply_budget",
+                        "Il me manque de l'argent pour les composants du lot. Je garde mon projet en attente.",
+                        "I cannot afford the batch supplies yet. I am keeping my project on hold.");
                 if (SelectBank())
                     return true;
-                if (!HasRoom(bot))
+                if (!room)
                     return Wait("bags_full", "Mes sacs sont pleins, je ne peux plus recolter pour le moment.",
                         "My bags are full; I cannot gather more for now.");
                 if (!SelectDefenceLoot() && !SelectVisible() && !SelectHunt() && !SelectSurvey())
@@ -678,8 +737,7 @@ namespace
             std::set<std::pair<uint32, uint32>> checked;
             for (auto const& source : state.sources)
             {
-                if (state.rejected.count(source.Key()))
-                    continue;
+                // Temporary route/node failures do not erase the known origin of a component.
                 auto kind = source.kind == SourceKind::Creature ? CompanionLootSourceIndex::Kind::Creature :
                     CompanionLootSourceIndex::Kind::Gameobject;
                 if (checked.insert({uint32(kind), source.loot}).second &&
@@ -692,7 +750,7 @@ namespace
             }
             if (CompanionGoalAllowed(botAI, CompanionGoals::Domain::Supplies))
                 for (auto const& vendor : state.facilities)
-                    if (vendor.kind == SourceKind::Vendor && !state.rejected.count(vendor.Key()))
+                    if (vendor.kind == SourceKind::Vendor)
                         if (auto const* goods = sObjectMgr->GetNpcVendorItemList(vendor.entry))
                             for (uint32 slot = 0; slot < goods->GetItemCount(); ++slot)
                                 if (auto const* offer = goods->GetItem(slot); offer && offer->item == item &&
@@ -1085,11 +1143,13 @@ namespace
 
         struct SupplyPurchase
         {
-            uint32 item = 0, slot = 0, batches = 0;
+            uint32 item = 0, slot = 0, batches = 0, shortfall = 0;
         };
 
-        SupplyPurchase ChooseSupply(VendorItemData const* goods, Creature* vendor = nullptr)
+        SupplyPurchase ChooseSupply(VendorItemData const* goods, Creature* vendor = nullptr,
+            FactionTemplateEntry const* faction = nullptr)
         {
+            SupplyPurchase blocked;
             if (!goods || !CompanionGoalAllowed(botAI, CompanionGoals::Domain::Supplies))
                 return {};
             for (uint32 slot = 0; slot < goods->GetItemCount(); ++slot)
@@ -1106,18 +1166,25 @@ namespace
                 uint32 needed = CompanionFarm::MissingMaterial(found->second, held);
                 if (!needed)
                     continue;
-                float discount = vendor ? bot->GetReputationPriceDiscount(vendor) : 1.0f;
+                float discount = vendor ? bot->GetReputationPriceDiscount(vendor) :
+                    faction ? bot->GetReputationPriceDiscount(faction) : 1.0f;
                 uint32 price = uint32(std::ceil(item->BuyPrice * discount));
                 uint32 available = offer->maxcount ? (vendor ? vendor->GetVendorItemCurrentCount(offer) :
                     offer->maxcount) : std::numeric_limits<uint32>::max();
-                uint32 batches = CompanionErrands::SupplyBatches(held, held + std::min(needed, 20u),
+                uint32 batches = CompanionFarm::SupplyBatches(held, found->second,
                     item->BuyCount, price, bot->GetMoney(), state.reserve, available);
                 ItemPosCountVec destination;
                 if (batches && bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, destination, item->ItemId,
                     batches * item->BuyCount) == EQUIP_ERR_OK)
                     return {item->ItemId, slot, batches};
+                uint32 possible = CompanionFarm::SupplyBatches(held, found->second, item->BuyCount, 0,
+                    state.reserve, state.reserve, available);
+                uint64 required = uint64(price) + state.reserve;
+                if (possible && required > bot->GetMoney() && required - bot->GetMoney() <= UINT32_MAX &&
+                    (!blocked.item || required - bot->GetMoney() < blocked.shortfall))
+                    blocked = {item->ItemId, slot, 0, uint32(required - bot->GetMoney())};
             }
-            return {};
+            return blocked;
         }
 
         bool SelectInventoryService()
@@ -1146,18 +1213,30 @@ namespace
 
         bool SelectSupply()
         {
+            state.supplyShortfall = state.supplyItem = 0;
             FarmSource const* best = nullptr;
             float distance = std::numeric_limits<float>::max();
             for (auto const& vendor : state.facilities)
-                if (vendor.kind == SourceKind::Vendor && !state.rejected.count(vendor.Key()) &&
-                    ChooseSupply(sObjectMgr->GetNpcVendorItemList(vendor.entry)).item)
-                    if (float candidate = bot->GetDistance(vendor.x, vendor.y, vendor.z); candidate < distance)
+                if (vendor.kind == SourceKind::Vendor && !state.rejected.count(vendor.Key()))
+                {
+                    auto const* info = sObjectMgr->GetCreatureTemplate(vendor.entry);
+                    auto const* faction = info ? sFactionTemplateStore.LookupEntry(info->faction) : nullptr;
+                    auto purchase = ChooseSupply(sObjectMgr->GetNpcVendorItemList(vendor.entry), nullptr, faction);
+                    if (purchase.shortfall && (!state.supplyShortfall || purchase.shortfall < state.supplyShortfall))
+                    {
+                        state.supplyShortfall = purchase.shortfall;
+                        state.supplyItem = purchase.item;
+                    }
+                    if (float candidate = bot->GetDistance(vendor.x, vendor.y, vendor.z);
+                        purchase.batches && candidate < distance)
                     {
                         best = &vendor;
                         distance = candidate;
                     }
+                }
             if (!best)
                 return false;
+            state.supplyShortfall = state.supplyItem = 0;
             Start(*best);
             return true;
         }
@@ -1172,7 +1251,7 @@ namespace
                 return true;
             }
             auto purchase = ChooseSupply(vendor->GetVendorItems(), vendor);
-            if (!purchase.item)
+            if (!purchase.item || !purchase.batches)
                 return Reject("profession_supply_not_available_or_affordable");
             uint32 before = bot->GetItemCount(purchase.item, false);
             uint32 previousVendor = bot->GetSession()->GetCurrentVendor();
@@ -1254,6 +1333,9 @@ CompanionFarmWorkSnapshot GetCompanionFarmWorkSnapshot(PlayerbotAI* ai)
     result.project = state->project;
     result.batchRemaining = state->batchRemaining;
     result.completedBatches = state->completedBatches;
+    result.supplyShortfall = state->supplyShortfall;
+    result.supplyItem = state->supplyItem;
+    result.recovering = state->recovering;
     result.trackingSpell = state->trackingSpell;
     uint32 spell = state->trackingSpell;
     result.trackingKnown = spell && ai->GetBot()->HasSpell(spell);
@@ -1356,6 +1438,7 @@ void UpdateCompanionFarming(PlayerbotAI* ai, uint32_t elapsed)
     uint32 money = bot->GetMoney();
     if (money > state.observedMoney)
     {
+        state.supplyShortfall = state.supplyItem = 0;
         std::erase_if(state.rejected, [](uint64 key)
         {
             auto kind = SourceKind(key >> 32);
@@ -1365,6 +1448,13 @@ void UpdateCompanionFarming(PlayerbotAI* ai, uint32_t elapsed)
         state.planDue = state.ready = true;
     }
     state.observedMoney = money;
+    if (state.wasInCombat && !bot->IsInCombat())
+    {
+        state.ready = state.planDue = state.trackingDue = true;
+        state.route = {};
+        state.events.RescheduleEvent(Progress, Milliseconds(CompanionFarm::RouteProgress::Timeout));
+    }
+    state.wasInCombat = bot->IsInCombat();
     if (bot->IsInCombat())
         if (Unit* victim = bot->GetVictim(); victim && CompanionFarmAttackAllowed(ai, victim))
             state.defenseTarget = victim->GetGUID();
@@ -1398,7 +1488,7 @@ void UpdateCompanionFarming(PlayerbotAI* ai, uint32_t elapsed)
         }
         else if ((event == Progress || event == Expired) && state.selected)
         {
-            if (bot->IsInCombat() || !ai->CanMove())
+            if (bot->IsInCombat() || state.recovering || !ai->CanMove())
             {
                 state.events.RescheduleEvent(event, Milliseconds(30000));
                 continue;

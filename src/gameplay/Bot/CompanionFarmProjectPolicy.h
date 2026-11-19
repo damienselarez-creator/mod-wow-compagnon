@@ -30,6 +30,23 @@ namespace CompanionFarm
         return target > held ? target - held : 0;
     }
 
+    // A work order reserves a complete batch; twenty is a purchase size, not a total stock ceiling.
+    inline uint32_t SupplyBatches(uint32_t held, uint32_t target, uint32_t pack, uint32_t price,
+        uint32_t money, uint32_t reserve, uint32_t available)
+    {
+        if (held >= target || !pack || pack > 20 || money < reserve)
+            return 0;
+        uint64_t wanted = (uint64_t(target - held) + pack - 1) / pack;
+        uint32_t batches = uint32_t(std::min(wanted, uint64_t(20 / pack)));
+        batches = std::min(batches, available / pack);
+        return price ? std::min(batches, (money - reserve) / price) : batches;
+    }
+
+    inline bool RecoveryNeeded(bool recovering, float health, float mana)
+    {
+        return recovering ? health < 90.0f || mana < 70.0f : health < 60.0f || mana < 25.0f;
+    }
+
     inline bool TrackingMatches(uint32_t skill, uint32_t creatureType, uint32_t aura, int32_t misc)
     {
         // Native TRACK_CREATURES (44) and TRACK_RESOURCES (45) store a type, not a bitmask.

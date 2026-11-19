@@ -52,6 +52,10 @@ namespace
 
     char const* Activity(std::string const& status)
     {
+        if (status == "recovering_before_work")
+            return "Repos avant de reprendre le travail";
+        if (status == "awaiting_profession_supply_budget")
+            return "Projet conserve : argent insuffisant pour acheter les composants manquants";
         if (status == "scouting_local_territory")
             return "Recherche des composants dans mon secteur de travail";
         if (status == "travelling_for_required_resources")
@@ -115,6 +119,9 @@ namespace
         auto assignment = GetCompanionFarmAssignment(ai);
         auto work = GetCompanionFarmWorkSnapshot(ai);
         auto plan = GetCompanionFarmProfessionPlan(ai);
+        if (work.supplyShortfall)
+            handler->SendSysMessage(("[Farming] Manque pour le prochain achat : " +
+                std::to_string(work.supplyShortfall) + " pieces de cuivre, reserve comprise.").c_str());
         handler->SendSysMessage((std::string("[Farming] ") + Activity(assignment.status) + ".").c_str());
         if (!IsCompanionFarming(ai))
             handler->SendSysMessage("[Farming] Mission suspendue. Reprenez la main : .playerbots farm stop");

@@ -141,6 +141,7 @@ auto* sSpellMgr = &spellEntries;
 auto* sObjectMgr = &itemEntries;
 struct CompanionFarmWorkSnapshot
 {
+    uint32 supplyShortfall = 0;
     uint32 region = 0, project = 0, batchRemaining = 0;
     bool trackingActive = false, trackingKnown = false;
 };

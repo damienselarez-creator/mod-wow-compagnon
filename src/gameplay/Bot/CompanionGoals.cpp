@@ -316,6 +316,8 @@ std::string CompanionGoalsContext(Player* bot)
         facts["farming"]["work"] = {{"gathering_skill", work.skill}, {"tracking_known", work.trackingKnown},
             {"project_recipe", work.project}, {"tracking_spell", work.trackingSpell},
             {"batch_casts", 10}, {"remaining_casts", work.batchRemaining}, {"completed_batches", work.completedBatches},
+            {"recovering", work.recovering}, {"next_supply_shortfall_copper", work.supplyShortfall},
+            {"blocked_supply_item", work.supplyItem},
             {"tracking_active", work.trackingActive}, {"confirmed_craft_actions", work.actions},
             {"finished_products", work.products}, {"last_recipe", work.lastRecipe},
             {"last_skill", work.lastSkill}, {"skill_before", work.skillBefore}, {"skill_after", work.skillAfter}};

@@ -26,7 +26,19 @@ using Milliseconds = std::chrono::milliseconds;
 constexpr int BOT_STATE_NON_COMBAT = 0, SKILL_SKINNING = 393, SKILL_MINING = 186, SKILL_HERBALISM = 182;
 constexpr int GAMEOBJECT_TYPE_GUILD_BANK = 34;
 struct GameObject { float x = 0; } bankObject;
-struct VendorItemData { };
+struct VendorOffer { uint32 item = 0, ExtendedCost = 0; };
+struct VendorItemData
+{
+    std::vector<VendorOffer> items;
+    uint32 GetItemCount() const { return items.size(); }
+    VendorOffer const* GetItem(uint32 slot) const { return &items[slot]; }
+};
+struct ObjectMgr
+{
+    VendorItemData goods;
+    VendorItemData const* GetNpcVendorItemList(uint32) const { return &goods; }
+} objectMgr;
+auto* sObjectMgr = &objectMgr;
 struct ObjectGuid
 {
     uint32 value = 0;
@@ -43,6 +55,10 @@ struct Creature
     VendorItemData const* GetVendorItems() const { return &goods; }
 };
 constexpr uint32 UNIT_NPC_FLAG_VENDOR = 128, NULL_BAG = 255, NULL_SLOT = 255;
+constexpr int POWER_MANA = 0, SPELL_AURA_MOUNTED = 78, SPELL_AURA_MOD_REGEN = 84;
+constexpr int SPELL_AURA_MOD_POWER_REGEN = 85;
+constexpr int EQUIP_ERR_OK = 0;
+using ItemPosCountVec = std::vector<int>;
 struct EventMap
 {
     uint64 now = 0;
@@ -156,7 +172,19 @@ struct Player : Unit
     uint32 guild = 1;
     std::map<uint32, uint32> skills, itemCounts;
     std::set<uint32> spells, auras;
+    std::set<uint32> stackableItems;
+    int CanStoreNewItem(uint32, uint32, ItemPosCountVec&, uint32 item, uint32) const
+    { return stackableItems.count(item) ? EQUIP_ERR_OK : 1; }
     int stops = 0, interrupts = 0;
+    float health = 100, mana = 100;
+    int powerType = 1;
+    bool mounted = false, foodAura = false, drinkAura = false;
+    float GetHealthPct() const { return health; }
+    float GetPowerPct(int) const { return mana; }
+    int getPowerType() const { return powerType; }
+    bool IsMounted() const { return mounted; }
+    void RemoveAurasByType(int) { mounted = false; }
+    bool HasAuraType(int type) const { return type == SPELL_AURA_MOD_REGEN ? foodAura : drinkAura; }
     bool IsInWorld() const { return world; }
     bool IsAlive() const { return alive; }
     bool IsInCombat() const { return combat; }
@@ -279,6 +307,22 @@ namespace
 #include "farm_helpers.inc"
 #include "farm_update.inc"
 struct Event { };
+struct EatAction
+{
+    PlayerbotAI* ai;
+    explicit EatAction(PlayerbotAI* value) : ai(value) { }
+    bool isPossible() const { return ai->bot.itemCounts[1000] > 0; }
+    bool isUseful() const { return ai->bot.health < 100; }
+    bool Execute(Event) { --ai->bot.itemCounts[1000]; ai->bot.foodAura = true; return true; }
+};
+struct DrinkAction
+{
+    PlayerbotAI* ai;
+    explicit DrinkAction(PlayerbotAI* value) : ai(value) { }
+    bool isPossible() const { return ai->bot.itemCounts[1001] > 0; }
+    bool isUseful() const { return ai->bot.mana < 100; }
+    bool Execute(Event) { --ai->bot.itemCounts[1001]; ai->bot.drinkAura = true; return true; }
+};
 bool CompanionGoalPermitted(PlayerbotAI*, CompanionGoals::Domain) { return true; }
 bool CompanionGoalAllowed(PlayerbotAI*, CompanionGoals::Domain) { return true; }
 bool ServiceCompanionInventoryAt(PlayerbotAI*, Creature*, uint32) { return false; }
@@ -299,6 +343,8 @@ struct FarmWorkFixture
     Player* bot;
     CompanionFarmingState& state;
     bool usefulNode = false, survey = false, room = true;
+    bool safe = true;
+    bool Safe(Player*) const { return safe; }
     std::vector<std::string> decisions;
     bool HasRoom(Player*) const { return room; }
     bool Needed(FarmSource const& source) const { return source.loot == 99; }
@@ -331,6 +377,8 @@ struct FarmWorkFixture
     bool SelectWork()
     {
         decisions.push_back("work");
+        if (!state.plan.next)
+            return false;
         state.selected = true;
         state.source.kind = SourceKind::Workshop;
         state.craftSpell = state.plan.next;
@@ -339,7 +387,9 @@ struct FarmWorkFixture
     bool Wait(char const*, char const*, char const*) { decisions.push_back("wait"); return true; }
 #include "work_selection.inc"
 #include "work_finish.inc"
-    double SourceCost(uint32) { return 10; }
+    bool CanSkin(FarmSource const& source) const { return source.skin != 0; }
+#include "source_cost.inc"
+#include "recovery.inc"
 #include "project_refresh.inc"
     struct Purchase { uint32 item = 0, slot = 0, batches = 0; } purchase;
     uint32 failures = 0;
@@ -410,6 +460,18 @@ int main(int argc, char** argv)
     assert(ResourceScore(1000, true, 75, 1, 0, 15) < ResourceScore(100, false, 75, 75, 0, 15));
     assert(ResourceScore(100, false, 0, 0, 15, 15) < ResourceScore(100, false, 0, 0, 5, 15));
     assert(ResourceScore(100, false, 75, 50, 0, 15) < ResourceScore(2000, false, 75, 50, 0, 15));
+    assert(SupplyBatches(0, 40, 1, 10, 10000, 100, 100) == 20);
+    assert(SupplyBatches(20, 40, 1, 10, 10000, 100, 100) == 20);
+    assert(SupplyBatches(21, 40, 1, 10, 10000, 100, 100) == 19);
+    assert(SupplyBatches(39, 40, 5, 10, 10000, 100, 100) == 1);
+    assert(SupplyBatches(0, 40, 5, 10, 119, 100, 100) == 1);
+    assert(SupplyBatches(0, 40, 5, 10, 109, 100, 100) == 0);
+    assert(SupplyBatches(0, 40, 5, 10, 10000, 100, 4) == 0);
+    assert(SupplyBatches(40, 40, 1, 0, 100, 100, 100) == 0);
+    assert(SupplyBatches(0, UINT32_MAX, 1, 0, 100, 100, UINT32_MAX) == 20);
+    assert(SupplyBatches(0, 40, 1, UINT32_MAX, UINT32_MAX, 1, 100) == 0);
+    assert(SupplyBatches(0, 40, 0, 1, 100, 0, 100) == 0);
+    assert(SupplyBatches(0, 40, 21, 1, 100, 0, 100) == 0);
 
     auto path = std::filesystem::absolute(argv[1]);
     std::filesystem::remove(path);
@@ -498,6 +560,8 @@ int main(int argc, char** argv)
     UpdateCompanionFarming(&ai, 1);
     assert(ai.runtime->selected); // A fight suspends the travel watchdog.
     ai.bot.combat = false;
+    UpdateCompanionFarming(&ai, 30000);
+    assert(ai.runtime->selected && ai.runtime->ready && ai.runtime->planDue && ai.runtime->trackingDue);
     UpdateCompanionFarming(&ai, 30000);
     assert(!ai.runtime->selected && ai.runtime->target.IsEmpty());
     Unit neutral, attacker;
@@ -647,6 +711,9 @@ int main(int argc, char** argv)
     assert(work.BuyMaterials(&vendor));
     assert(ai.bot.purchases == 2 && work.failures == 2);
     ai.bot.canUseVendor = true;
+    work.purchase = {2320, 4, 0};
+    assert(work.BuyMaterials(&vendor));
+    assert(ai.bot.purchases == 2 && work.failures == 3); // Never send a zero-quantity native purchase.
 
     state.target = neutral.guid;
     state.selected = state.awaitingLoot = true;
@@ -791,6 +858,71 @@ int main(int argc, char** argv)
             site.tier = 0; // A newly required component genuinely absent at home permits migration.
     assert(geography.SelectSurvey());
     assert(territory.region.zone == 17 && territory.source.zone == 17 && territory.awayForResources);
+
+    PlayerbotAI recoveryAI;
+    recoveryAI.runtime = std::make_shared<CompanionFarmingState>();
+    auto& recovery = *recoveryAI.runtime;
+    FarmWorkFixture recoveryWork{&recoveryAI, &recoveryAI.bot, recovery};
+    recovery.selected = true;
+    recovery.target = {600};
+    recovery.project = 502;
+    recovery.batchRemaining = 8;
+    recoveryAI.bot.health = 50;
+    recoveryAI.bot.mounted = true;
+    recoveryAI.bot.itemCounts[1000] = 2;
+    assert(recoveryWork.Recover() && recovery.recovering && !recoveryAI.bot.mounted);
+    assert(recoveryAI.bot.foodAura && recoveryAI.bot.itemCounts[1000] == 1);
+    assert(recoveryWork.Recover() && recoveryAI.bot.itemCounts[1000] == 1);
+    recoveryAI.bot.health = 75;
+    assert(recoveryWork.Recover()); // Hysteresis prevents an early restart after every small regeneration tick.
+    recoveryAI.bot.health = 90;
+    assert(!recoveryWork.Recover() && !recovery.recovering);
+    assert(recovery.project == 502 && recovery.batchRemaining == 8 && recovery.target.value == 600);
+    recoveryAI.bot.powerType = POWER_MANA;
+    recoveryAI.bot.mana = 20;
+    recoveryAI.bot.itemCounts[1001] = 2;
+    assert(recoveryWork.Recover() && recoveryAI.bot.itemCounts[1001] == 1);
+    assert(recoveryWork.Recover() && recoveryAI.bot.itemCounts[1001] == 1);
+    recoveryAI.bot.mana = 69;
+    assert(recoveryWork.Recover());
+    recoveryAI.bot.mana = 70;
+    assert(!recoveryWork.Recover());
+    recoveryAI.bot.powerType = 1;
+    recoveryAI.bot.mana = 0;
+    assert(!recoveryWork.Recover()); // Rage and energy users never wait for mana.
+    recoveryAI.bot.health = 30;
+    recoveryWork.safe = false;
+    assert(!recoveryWork.Recover() && !recovery.recovering); // Do not start eating next to a threat.
+    recoveryWork.safe = true;
+    recoveryAI.bot.foodAura = false;
+    recoveryAI.bot.itemCounts[1000] = 0;
+    assert(recoveryWork.Recover() && !recoveryAI.bot.foodAura); // No free food or invented healing.
+
+    recovery.sources.push_back({SourceKind::Deposit, 9, 555});
+    lootIndex.Add(CompanionLootSourceIndex::Kind::Gameobject, 555, {2770, 0, 100, false, 1, 0, 1});
+    recovery.rejected.insert(recovery.sources.front().Key());
+    assert(recoveryWork.SourceCost(2770) == 10); // A temporarily inaccessible node does not invalidate a recipe.
+    recovery.facilities.push_back({SourceKind::Vendor, 5});
+    recovery.rejected.insert(recovery.facilities.front().Key());
+    objectMgr.goods.items.push_back({2320, 0});
+    assert(recoveryWork.SourceCost(2320) == 30);
+    assert(recoveryWork.SourceCost(9999) < 0); // Unknown components remain impossible.
+
+    recovery.selected = false;
+    recovery.plan.next = 0;
+    recovery.sources.clear();
+    recovery.supplyShortfall = 500;
+    recoveryWork.decisions.clear();
+    assert(recoveryWork.PrepareDestination());
+    assert(recoveryWork.decisions.back() == "wait" && recovery.project == 502 && recovery.batchRemaining == 8);
+    recovery.materialTargets = {{2770, 40}};
+    recoveryWork.room = false;
+    recoveryAI.bot.itemCounts[2770] = 7;
+    assert(!recoveryWork.GatheringRoom());
+    recoveryAI.bot.stackableItems.insert(2770);
+    assert(recoveryWork.GatheringRoom()); // A needed stack can grow without an empty general bag slot.
+    recoveryAI.bot.itemCounts[2770] = 40;
+    assert(!recoveryWork.GatheringRoom()); // An already complete material stack is not remaining capacity.
 
     std::cout << "PASS: actual assignment persistence, safe start, independent work, native loot confirmation and recall\n";
 }
