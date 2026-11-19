@@ -580,6 +580,9 @@ namespace
             for (auto const& [item, target] : state.materialTargets)
                 if (CompanionFarm::MissingMaterial(target, bot->GetItemCount(item, false)))
                 {
+                    double cost = SourceCost(item);
+                    if (cost < 0 || cost >= 30)
+                        continue;
                     ItemPosCountVec destination;
                     if (bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, destination, item, 1) == EQUIP_ERR_OK)
                         return true;

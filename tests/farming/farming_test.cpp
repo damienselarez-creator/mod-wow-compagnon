@@ -948,6 +948,9 @@ int main(int argc, char** argv)
     assert(recoveryWork.GatheringRoom()); // A needed stack can grow without an empty general bag slot.
     recoveryAI.bot.itemCounts[2770] = 40;
     assert(!recoveryWork.GatheringRoom()); // An already complete material stack is not remaining capacity.
+    recovery.materialTargets = {{2320, 40}};
+    recoveryAI.bot.stackableItems.insert(2320);
+    assert(!recoveryWork.GatheringRoom()); // Room in a vendor-only supply stack cannot justify more gathering.
 
     FarmSupplyFixture supplyWork{&recoveryAI, &recoveryAI.bot, recovery};
     objectMgr.templates[2320] = {2320, 1, 10};
