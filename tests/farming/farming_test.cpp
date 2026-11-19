@@ -26,7 +26,9 @@ using Milliseconds = std::chrono::milliseconds;
 constexpr int BOT_STATE_NON_COMBAT = 0, SKILL_SKINNING = 393, SKILL_MINING = 186, SKILL_HERBALISM = 182;
 constexpr int GAMEOBJECT_TYPE_GUILD_BANK = 34;
 struct GameObject { float x = 0; } bankObject;
-struct VendorOffer { uint32 item = 0, ExtendedCost = 0; };
+struct VendorOffer { uint32 item = 0, ExtendedCost = 0, maxcount = 0; };
+struct FactionTemplateEntry { };
+struct ItemTemplate { uint32 ItemId = 0, BuyCount = 1; int64_t BuyPrice = 10; };
 struct VendorItemData
 {
     std::vector<VendorOffer> items;
@@ -36,7 +38,10 @@ struct VendorItemData
 struct ObjectMgr
 {
     VendorItemData goods;
+    std::map<uint32, ItemTemplate> templates;
     VendorItemData const* GetNpcVendorItemList(uint32) const { return &goods; }
+    ItemTemplate const* GetItemTemplate(uint32 item) const
+    { auto found = templates.find(item); return found == templates.end() ? nullptr : &found->second; }
 } objectMgr;
 auto* sObjectMgr = &objectMgr;
 struct ObjectGuid
@@ -53,6 +58,7 @@ struct Creature
     VendorItemData goods;
     ObjectGuid GetGUID() const { return guid; }
     VendorItemData const* GetVendorItems() const { return &goods; }
+    uint32 GetVendorItemCurrentCount(VendorOffer const* offer) const { return offer->maxcount; }
 };
 constexpr uint32 UNIT_NPC_FLAG_VENDOR = 128, NULL_BAG = 255, NULL_SLOT = 255;
 constexpr int POWER_MANA = 0, SPELL_AURA_MOUNTED = 78, SPELL_AURA_MOD_REGEN = 84;
@@ -173,8 +179,19 @@ struct Player : Unit
     std::map<uint32, uint32> skills, itemCounts;
     std::set<uint32> spells, auras;
     std::set<uint32> stackableItems;
-    int CanStoreNewItem(uint32, uint32, ItemPosCountVec&, uint32 item, uint32) const
-    { return stackableItems.count(item) ? EQUIP_ERR_OK : 1; }
+    std::map<uint32, uint32> capacities;
+    uint32 money = 1000;
+    float discount = 1.0f;
+    int CanUseItem(ItemTemplate const*) const { return EQUIP_ERR_OK; }
+    float GetReputationPriceDiscount(Creature const*) const { return discount; }
+    float GetReputationPriceDiscount(FactionTemplateEntry const*) const { return discount; }
+    int CanStoreNewItem(uint32, uint32, ItemPosCountVec&, uint32 item, uint32 count,
+        uint32* noSpace = nullptr) const
+    {
+        uint32 capacity = capacities.count(item) ? capacities.at(item) : stackableItems.count(item) ? UINT32_MAX : 0;
+        if (noSpace) *noSpace = count > capacity ? count - capacity : 0;
+        return capacity >= count ? EQUIP_ERR_OK : 1;
+    }
     int stops = 0, interrupts = 0;
     float health = 100, mana = 100;
     int powerType = 1;
@@ -211,7 +228,7 @@ struct Player : Unit
     uint32 GetPureSkillValue(uint32 skill) { return skills[skill]; }
     uint32 GetPureMaxSkillValue(uint32) const { return 150; }
     uint32 GetGuildId() const { return guild; }
-    uint32 GetMoney() const { return 1000; }
+    uint32 GetMoney() const { return money; }
     uint32 GetSkillValue(uint32 skill) { return skills[skill]; }
     bool IsValidAttackTarget(Unit*) const { return true; }
     bool GetNPCIfCanInteractWith(ObjectGuid, int) const { return canUseVendor; }
@@ -410,6 +427,14 @@ struct FarmSurveyFixture
         state.selected = true;
     }
 #include "territory_selection.inc"
+};
+struct FarmSupplyFixture
+{
+    PlayerbotAI* botAI;
+    Player* bot;
+    CompanionFarmingState& state;
+    double SourceCost(uint32) const { return 30; }
+#include "supply_quote.inc"
 };
 struct Enabled { bool load() const { return true; } } enabled;
 int bankBlockedReports = 0;
@@ -923,6 +948,39 @@ int main(int argc, char** argv)
     assert(recoveryWork.GatheringRoom()); // A needed stack can grow without an empty general bag slot.
     recoveryAI.bot.itemCounts[2770] = 40;
     assert(!recoveryWork.GatheringRoom()); // An already complete material stack is not remaining capacity.
+
+    FarmSupplyFixture supplyWork{&recoveryAI, &recoveryAI.bot, recovery};
+    objectMgr.templates[2320] = {2320, 1, 10};
+    recovery.materialTargets = {{2320, 40}};
+    recovery.reserve = 100;
+    recoveryAI.bot.money = 10000;
+    recoveryAI.bot.itemCounts[2320] = 20;
+    recoveryAI.bot.capacities[2320] = 100;
+    auto quote = supplyWork.ChooseSupply(&objectMgr.goods);
+    assert(quote.item == 2320 && quote.batches == 20 && !quote.shortfall);
+    recoveryAI.bot.capacities[2320] = 3;
+    quote = supplyWork.ChooseSupply(&objectMgr.goods);
+    assert(quote.batches == 3); // Buy what fits, including a nearly complete existing stack.
+    recoveryAI.bot.capacities[2320] = 0;
+    assert(!supplyWork.ChooseSupply(&objectMgr.goods).item);
+    recoveryAI.bot.capacities[2320] = 100;
+    recoveryAI.bot.money = 105;
+    quote = supplyWork.ChooseSupply(&objectMgr.goods);
+    assert(quote.item == 2320 && !quote.batches && quote.shortfall == 5);
+    recoveryAI.bot.money = 110;
+    quote = supplyWork.ChooseSupply(&objectMgr.goods);
+    assert(quote.batches == 1 && !quote.shortfall);
+    recoveryAI.bot.money = 108;
+    recoveryAI.bot.discount = 0.8f;
+    FactionTemplateEntry faction;
+    quote = supplyWork.ChooseSupply(&objectMgr.goods, nullptr, &faction);
+    assert(quote.batches == 1); // Forecast uses the same reputation discount as the visit.
+    objectMgr.templates[2320].BuyCount = 5;
+    recoveryAI.bot.money = 10000;
+    recoveryAI.bot.capacities[2320] = 3;
+    assert(!supplyWork.ChooseSupply(&objectMgr.goods).batches); // Never split a vendor's native pack.
+    objectMgr.goods.items.front().ExtendedCost = 1;
+    assert(!supplyWork.ChooseSupply(&objectMgr.goods).item);
 
     std::cout << "PASS: actual assignment persistence, safe start, independent work, native loot confirmation and recall\n";
 }

@@ -21,6 +21,7 @@ extract("        double SourceCost(" "        void BuildSites()" "source_cost.in
 extract("        bool CollectingMaterials()" "        void RefreshPlan()" "work_selection.inc")
 extract("        void RefreshPlan()" "        bool CanSkin(" "project_refresh.inc")
 extract("        bool BuyMaterials(Creature* vendor)" "        bool SelectBank()" "supply_buy.inc")
+extract("        struct SupplyPurchase" "        bool SelectInventoryService()" "supply_quote.inc")
 extract("        bool SelectSurvey()" "        bool CanHunt(" "territory_selection.inc")
 extract("        bool EnsureTracking()" "        bool SelectVisible()" "tracking.inc")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../../src/gameplay/Bot/CompanionGuildBank.cpp" source)

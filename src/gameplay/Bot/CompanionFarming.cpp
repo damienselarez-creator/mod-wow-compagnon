@@ -1174,6 +1174,13 @@ namespace
                 uint32 batches = CompanionFarm::SupplyBatches(held, found->second,
                     item->BuyCount, price, bot->GetMoney(), state.reserve, available);
                 ItemPosCountVec destination;
+                uint32 noSpace = 0;
+                if (batches && bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, destination, item->ItemId,
+                    batches * item->BuyCount, &noSpace) != EQUIP_ERR_OK)
+                {
+                    batches = (batches * item->BuyCount - std::min(noSpace, batches * item->BuyCount)) / item->BuyCount;
+                    destination.clear();
+                }
                 if (batches && bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, destination, item->ItemId,
                     batches * item->BuyCount) == EQUIP_ERR_OK)
                     return {item->ItemId, slot, batches};
