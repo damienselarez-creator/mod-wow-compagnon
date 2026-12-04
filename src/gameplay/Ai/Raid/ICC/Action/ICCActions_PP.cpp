@@ -1653,7 +1653,8 @@ bool IccPutricideAbominationAction::Execute(Event /*event*/)
         if (abo)
         {
             uint32 msSpellId = AI_VALUE2(uint32, "vehicle spell id", "Mutated Slash");
-            if (msSpellId && !PlayerbotCooldowns::Has(abo, msSpellId) && botAI->CanCastVehicleSpell(msSpellId, slashTarget) &&
+            if (msSpellId && !PlayerbotCooldowns::Has(abo, msSpellId) &&
+                botAI->CanCastVehicleSpell(msSpellId, slashTarget) &&
                 botAI->CastVehicleSpell(msSpellId, slashTarget))
             {
                 PlayerbotCooldowns::Add(abo, msSpellId, 0, 1000);
