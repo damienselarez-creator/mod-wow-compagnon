@@ -160,7 +160,7 @@ struct SpellMgr
 } spellMgr;
 auto* sSpellMgr = &spellMgr;
 CompanionLootSourceIndex lootIndex;
-bool CompanionLootSources::Has(CompanionLootSourceIndex::Kind kind, uint32 entry, uint32 item)
+bool CompanionLootSources::Has(CompanionLootSourceIndex::Kind kind, uint32 entry, uint32 item, bool)
 { return lootIndex.Has(kind, entry, item); }
 struct Player : Unit
 {

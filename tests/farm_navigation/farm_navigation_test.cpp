@@ -7,6 +7,8 @@
 #include <chrono>
 #include <map>
 #include <string>
+#include <array>
+#include <variant>
 
 using uint32 = uint32_t;
 constexpr uint32 PATHFIND_NORMAL = 1, PATHFIND_SHORTCUT = 2, PATHFIND_INCOMPLETE = 4, PATHFIND_NOPATH = 8;
@@ -42,6 +44,12 @@ struct Player
     uint32 teleports = 0, heights = 0;
     void UpdateAllowedPositionZ(float, float, float&) { ++heights; }
     bool IsInFlight() const { return taxi; }
+    bool IsAlive() const { return true; }
+    bool IsFlying() const { return false; }
+    bool isSwimming() const { return false; }
+    bool IsFalling() const { return false; }
+    void* GetVehicle() const { return nullptr; }
+    void* GetTransport() const { return nullptr; }
     bool isMoving() const { return moving; }
     uint32 GetMapId() const { return position.map; }
     uint32 GetZoneId() const { return 130; }
@@ -68,8 +76,10 @@ struct Areas
     AreaTableEntry entry;
     AreaTableEntry const* LookupEntry(uint32) const { return &entry; }
 } sAreaTableStore;
+struct NewRpgInfo { struct DoQuest { uint32 questId = 0; }; };
 struct RpgInfo
 {
+    std::variant<std::monostate, NewRpgInfo::DoQuest> data;
     WorldPosition moveFarPos;
     float nearestMoveFarDis = 100000;
     uint32 stuckTs = now, stuckAttempts = 0;
@@ -85,6 +95,7 @@ struct PlayerbotAI
 {
     Player player;
     RpgInfo rpgInfo;
+    struct Cycle { bool enabled = false; uint32 activeQuest = 0; } selfbotCycle;
     bool movementAllowed = true;
     bool CanMove() const { return movementAllowed; }
     Player* GetBot() { return &player; }
@@ -126,6 +137,29 @@ struct PathGenerator
 };
 float rand_norm() { ++randomSamples; return 0.5f; }
 enum class MovementPriority { MOVEMENT_NORMAL };
+// This fixture covers ground routing. Elevator and learned-route execution have separate tests.
+constexpr uint32 AREA_THUNDER_BLUFF = 1638;
+constexpr float LiftHeightHigh = 130;
+namespace CompanionRamp
+{
+    constexpr G3D::Vector3 Bend{}, Crest{}, WestExit{};
+}
+struct CompanionLearningRoute
+{
+    static bool Enabled() { return false; }
+    template<class Move> bool Drive(Player*, WorldPosition, Move) { return false; }
+    bool Begin(Player*, WorldPosition) { return false; }
+    bool Started() const { return false; }
+};
+struct QuestDetour
+{
+    template<class Move> bool Drive(Player*, WorldPosition, uint32, Move) { return false; }
+    bool Begin(Player*, WorldPosition, uint32, bool) { return false; }
+};
+CompanionLearningRoute* GetCompanionLearningRoute(PlayerbotAI*, bool = false) { return nullptr; }
+QuestDetour* GetCompanionQuestDetour(PlayerbotAI*, bool = false) { return nullptr; }
+bool IsQuest860Delivery(PlayerbotAI&, Player&) { return false; }
+void ObserveSelfbotTravel(PlayerbotAI*, WorldPosition, char const* = "", bool = false) { }
 #define AI_VALUE(type, name) last
 #define LOG_DEBUG(...) ((void)0)
 #define LOG_INFO(...) ((void)0)
@@ -145,7 +179,11 @@ struct NewRpgBaseAction
         last = {bot->GetMapId(), x, y, z};
         return true;
     }
-    bool MoveFarTo(WorldPosition dest, bool teleportRecovery);
+    bool MoveFarOnGround(WorldPosition dest, bool teleportRecovery, char const** routeStatus = nullptr);
+    bool MoveFarTo(WorldPosition dest, bool teleportRecovery)
+    {
+        return MoveFarOnGround(dest, teleportRecovery);
+    }
 };
 #include "route.inc"
 
