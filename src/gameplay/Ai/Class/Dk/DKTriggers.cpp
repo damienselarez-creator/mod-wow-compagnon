@@ -6,6 +6,7 @@
 
 #include "DKTriggers.h"
 #include "GenericTriggers.h"
+#include "PlayerbotCooldowns.h"
 #include "Playerbots.h"
 #include "SharedDefines.h"
 #include <string>
@@ -73,5 +74,5 @@ bool DeathAndDecayCooldownTrigger::IsActive()
     if (!spellId)
         return true;
 
-    return bot->GetSpellCooldownDelay(spellId) >= 2000;
+    return PlayerbotCooldowns::Remaining(bot, spellId) >= 2000;
 }

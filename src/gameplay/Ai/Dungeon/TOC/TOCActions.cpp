@@ -8,6 +8,7 @@
 #include "GenericSpellActions.h"
 #include "NearestNpcsValue.h"
 #include "ObjectAccessor.h"
+#include "PlayerbotCooldowns.h"
 #include "Playerbots.h"
 #include "Vehicle.h"
 
@@ -134,7 +135,7 @@ bool ToCMountedAction::Execute(Event /*event*/)
         uint32 spellId = AI_VALUE2(uint32, "vehicle spell id", "Defend");
         if (botAI->CanCastVehicleSpell(spellId, target) && botAI->CastVehicleSpell(spellId, target))
         {
-            vehicleBase->AddSpellCooldown(spellId, 0, 1000);
+            PlayerbotCooldowns::Add(vehicleBase, spellId, 0, 1000);
             return true;
         }
     }
@@ -147,7 +148,7 @@ bool ToCMountedAction::Execute(Event /*event*/)
         uint32 spellId = AI_VALUE2(uint32, "vehicle spell id", "Charge");
         if (botAI->CanCastVehicleSpell(spellId, target) && botAI->CastVehicleSpell(spellId, target))
         {
-            vehicleBase->AddSpellCooldown(spellId, 0, 1000);
+            PlayerbotCooldowns::Add(vehicleBase, spellId, 0, 1000);
             return true;
         }
     }
@@ -160,7 +161,7 @@ bool ToCMountedAction::Execute(Event /*event*/)
         uint32 spellId = AI_VALUE2(uint32, "vehicle spell id", "Shield-Breaker");
         if (botAI->CanCastVehicleSpell(spellId, target) && botAI->CastVehicleSpell(spellId, target))
         {
-            vehicleBase->AddSpellCooldown(spellId, 0, 1000);
+            PlayerbotCooldowns::Add(vehicleBase, spellId, 0, 1000);
             return true;
         }
     }
@@ -168,7 +169,7 @@ bool ToCMountedAction::Execute(Event /*event*/)
     uint32 spellId = AI_VALUE2(uint32, "vehicle spell id", "Thrust");
     if (botAI->CanCastVehicleSpell(spellId, target) && botAI->CastVehicleSpell(spellId, target))
     {
-        vehicleBase->AddSpellCooldown(spellId, 0, 1000);
+        PlayerbotCooldowns::Add(vehicleBase, spellId, 0, 1000);
         return true;
     }
 

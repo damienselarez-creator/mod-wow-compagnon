@@ -2,20 +2,20 @@
  * WoW Compagnon, GNU GPL v2 or later. See the preserved component author notices.
  */
 #include "CompanionFarming.h"
-#include "DBCEnums.h"
-#include "CompanionErrands.h"
-#include "CompanionGoals.h"
-#include "CompanionLootSources.h"
-#include "CompanionProfessions.h"
-#include "CompanionFarmRegionPolicy.h"
-#include "CompanionFarmTravelPolicy.h"
-#include "CompanionFarmProjectPolicy.h"
-#include "CompanionErrandPolicy.h"
 #include "AttackAction.h"
-#include "CompanionGuildBank.h"
 #include "Bag.h"
 #include "CastCustomSpellAction.h"
 #include "CellImpl.h"
+#include "CompanionErrandPolicy.h"
+#include "CompanionErrands.h"
+#include "CompanionFarmProjectPolicy.h"
+#include "CompanionFarmRegionPolicy.h"
+#include "CompanionFarmTravelPolicy.h"
+#include "CompanionGoals.h"
+#include "CompanionGuildBank.h"
+#include "CompanionLootSources.h"
+#include "CompanionProfessions.h"
+#include "DBCEnums.h"
 #include "EventMap.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
@@ -25,10 +25,11 @@
 #include "NearestGameObjects.h"
 #include "NewRpgBaseAction.h"
 #include "NonCombatActions.h"
-#include "PlayerbotSpellRepository.h"
-#include "Playerbots.h"
-#include "World.h"
 #include "pbc_companion_language.h"
+#include "PlayerbotCooldowns.h"
+#include "Playerbots.h"
+#include "PlayerbotSpellRepository.h"
+#include "World.h"
 #include <algorithm>
 #include <limits>
 #include <map>
@@ -1045,7 +1046,7 @@ namespace
                 return false;
             auto const* spell = sSpellMgr->GetSpellInfo(state.plan.next);
             CraftRandomItemAction crafting(botAI);
-            if (!spell || bot->HasSpellCooldown(spell->Id) || !crafting.AcceptSpell(spell))
+            if (!spell || PlayerbotCooldowns::Has(bot, spell->Id) || !crafting.AcceptSpell(spell))
                 return false;
             state.craftSpell = spell->Id;
             if (botAI->CanCastSpell(spell->Id, bot))

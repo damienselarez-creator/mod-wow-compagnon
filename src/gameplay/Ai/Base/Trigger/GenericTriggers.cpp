@@ -14,6 +14,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "PlayerbotCooldowns.h"
 #include "Playerbots.h"
 #include "PositionValue.h"
 #include "SharedDefines.h"
@@ -304,7 +305,7 @@ bool SpellNoCooldownTrigger::IsActive()
     if (!spellId)
         return false;
 
-    return !bot->HasSpellCooldown(spellId);
+    return !PlayerbotCooldowns::Has(bot, spellId);
 }
 
 bool SpellCooldownTrigger::IsActive()
@@ -313,7 +314,7 @@ bool SpellCooldownTrigger::IsActive()
     if (!spellId)
         return false;
 
-    return bot->HasSpellCooldown(spellId);
+    return PlayerbotCooldowns::Has(bot, spellId);
 }
 
 RandomTrigger::RandomTrigger(PlayerbotAI* botAI, std::string const name, int32 probability)

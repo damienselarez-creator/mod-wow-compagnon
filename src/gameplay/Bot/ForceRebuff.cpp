@@ -9,6 +9,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "PlayerbotCooldowns.h"
 #include "Timer.h"
 #include <algorithm>
 
@@ -24,7 +25,7 @@ void ForceRebuffState::Begin(bool reply)
 
 bool ForceRebuffState::IsOnGlobalCooldown() const
 {
-    return bot && lastGcdSpell && bot->GetGlobalCooldownMgr().HasGlobalCooldown(lastGcdSpell);
+    return bot && lastGcdSpell && PlayerbotCooldowns::HasGlobal(bot, lastGcdSpell);
 }
 
 bool ForceRebuffState::IsPending() const

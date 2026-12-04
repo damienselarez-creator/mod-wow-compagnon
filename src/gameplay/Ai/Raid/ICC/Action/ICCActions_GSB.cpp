@@ -11,6 +11,7 @@
 #include "Multiplier.h"
 #include "NearestNpcsValue.h"
 #include "ObjectAccessor.h"
+#include "PlayerbotCooldowns.h"
 #include "Playerbots.h"
 #include "RtiValue.h"
 #include "Vehicle.h"
@@ -82,7 +83,7 @@ bool IccCannonFireAction::TryCastCannonSpell(uint32 spellId, Unit* target, Unit*
 
     if (botAI->CanCastVehicleSpell(spellId, target) && botAI->CastVehicleSpell(spellId, target))
     {
-        vehicleBase->AddSpellCooldown(spellId, 0, COOLDOWN_MS);
+        PlayerbotCooldowns::Add(vehicleBase, spellId, 0, COOLDOWN_MS);
         return true;
     }
 

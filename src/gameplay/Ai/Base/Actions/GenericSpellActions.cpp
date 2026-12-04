@@ -5,8 +5,8 @@
  */
 
 #include "GenericSpellActions.h"
-#include "CompanionErrands.h"
 #include "Chat.h"
+#include "CompanionErrands.h"
 #include "Event.h"
 #include "GenericBuffUtils.h"
 #include "Group.h"
@@ -15,6 +15,7 @@
 #include "Opcodes.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotCooldowns.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
 #include "WorldPacket.h"
@@ -652,7 +653,7 @@ bool UseTrinketAction::UseTrinket(Item* item)
     bot->GetSession()->HandleUseItemOpcode(packet);
 
     uint32 const now = getMSTime();
-    uint32 const cooldownDelay = bot->GetSpellCooldownDelay(spellId);
+    uint32 const cooldownDelay = PlayerbotCooldowns::Remaining(bot, spellId);
     if (cooldownDelay > 0)
     {
         if (itemSpellCooldown > 0)

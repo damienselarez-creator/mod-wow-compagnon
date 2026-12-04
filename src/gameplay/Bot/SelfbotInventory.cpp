@@ -1,10 +1,11 @@
 #include "SelfbotInventory.h"
 #include "CompanionElevatorRoute.h"
+#include "PlayerbotCooldowns.h"
 
 #include "Bag.h"
 #include "Chat.h"
-#include "EventMap.h"
 #include "CompanionEventCreatureSpawn.h"
+#include "EventMap.h"
 #include "InventoryPolicy.h"
 #include "ItemPackets.h"
 #include "ItemUsageValue.h"
@@ -538,7 +539,7 @@ namespace
             state.triedHearth = true;
             bool const useful = HomeZone() == bot->GetZoneId() && fromHome + 120.0f < walkDistance;
             Item* hearthstone = bot->GetItemByEntry(6948);
-            if (useful && hearthstone && !bot->HasSpellCooldown(8690) && !bot->InBattleground())
+            if (useful && hearthstone && !PlayerbotCooldowns::Has(bot, 8690) && !bot->InBattleground())
             {
                 if (UseHearthStone(botAI).Execute(Event("hearthstone", chat->FormatItem(hearthstone->GetTemplate()))))
                 {

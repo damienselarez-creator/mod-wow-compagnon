@@ -11,8 +11,9 @@
 #include "GridNotifiersImpl.h"
 #include "NearestGameObjects.h"
 #include "PlayerbotAIConfig.h"
-#include "PlayerbotTextMgr.h"
+#include "PlayerbotCooldowns.h"
 #include "Playerbots.h"
+#include "PlayerbotTextMgr.h"
 #include "PositionValue.h"
 
 bool UseMeetingStoneAction::Execute(Event event)
@@ -133,7 +134,7 @@ bool SummonAction::SummonUsingNpcs(Player* summoner, Player* player, bool preser
                 return false;
             }
 
-            if (player->HasSpellCooldown(8690))
+            if (PlayerbotCooldowns::Has(player, 8690))
             {
                 botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault(
                     player == bot ? "meeting_stone_hearthstone_not_ready_self" : "meeting_stone_hearthstone_not_ready_you",

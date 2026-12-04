@@ -1,7 +1,8 @@
-#include "SelfbotInventory.h"
+#include "CompanionCombat.h"
 #include "CompanionErrands.h"
 #include "CompanionFarming.h"
-#include "CompanionCombat.h"
+#include "PlayerbotCooldowns.h"
+#include "SelfbotInventory.h"
 /*
  * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
  * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -16,6 +17,7 @@
 #include "ChatHelper.h"
 #include "CheckMountStateAction.h"
 #include "Common.h"
+#include "CompanionElevatorRoute.h"
 #include "CreatureData.h"
 #include "DBCStores.h"
 #include "EmoteAction.h"
@@ -25,9 +27,9 @@
 #include "GameObjectData.h"
 #include "GameTime.h"
 #include "GuildMgr.h"
-#include "LFGMgr.h"
 #include "LastMovementValue.h"
 #include "LastSpellCastValue.h"
+#include "LFGMgr.h"
 #include "LogLevelAction.h"
 #include "LootObjectStack.h"
 #include "MapMgr.h"
@@ -39,14 +41,14 @@
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
-#include "ReleaseSpiritAction.h"
 #include "PlayerbotGuildMgr.h"
 #include "PlayerbotMgr.h"
-#include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
+#include "PlayerbotTextMgr.h"
 #include "PositionValue.h"
-#include "RBAC.h"
 #include "RandomPlayerbotMgr.h"
+#include "RBAC.h"
+#include "ReleaseSpiritAction.h"
 #include "SayAction.h"
 #include "ScriptMgr.h"
 #include "ServerFacade.h"
@@ -55,7 +57,6 @@
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "Transport.h"
-#include "CompanionElevatorRoute.h"
 #include "Unit.h"
 #include "UpdateTime.h"
 #include "Vehicle.h"
@@ -1456,7 +1457,7 @@ int32 PlayerbotAI::CalculateGlobalCooldown(uint32 spellid)
     if (!spellid)
         return 0;
 
-    if (bot->HasSpellCooldown(spellid))
+    if (PlayerbotCooldowns::Has(bot, spellid))
         return sPlayerbotAIConfig.globalCoolDown;
 
     return sPlayerbotAIConfig.reactDelay;
@@ -3393,7 +3394,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         return false;
     }
 
-    if (bot->HasSpellCooldown(spellid))
+    if (PlayerbotCooldowns::Has(bot, spellid))
     {
         if (!sPlayerbotAIConfig.logInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
             LOG_DEBUG("playerbots", "Can cast spell failed. Spell not has cooldown. - target name: {}, spellid: {}, bot name: {}",
@@ -3521,7 +3522,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, GameObject* goTarget, bool checkH
     if (checkHasSpell && !bot->HasSpell(spellid))
         return false;
 
-    if (bot->HasSpellCooldown(spellid))
+    if (PlayerbotCooldowns::Has(bot, spellid))
         return false;
 
     SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellid);
@@ -3576,7 +3577,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, bool c
     if (checkHasSpell && !bot->HasSpell(spellid))
         return false;
 
-    if (bot->HasSpellCooldown(spellid))
+    if (PlayerbotCooldowns::Has(bot, spellid))
         return false;
 
     SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellid);
@@ -4066,7 +4067,7 @@ bool PlayerbotAI::CanCastVehicleSpell(uint32 spellId, Unit* target)
     if (!IsValidUnit(spellTarget))
         return false;
 
-    if (vehicleBase->HasSpellCooldown(spellId))
+    if (PlayerbotCooldowns::Has(vehicleBase, spellId))
         return false;
 
     SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);

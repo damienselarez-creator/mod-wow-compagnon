@@ -5,6 +5,7 @@
  */
 
 #include "WarriorTriggers.h"
+#include "PlayerbotCooldowns.h"
 #include "Playerbots.h"
 
 namespace
@@ -49,7 +50,7 @@ bool VigilanceTrigger::IsActive()
 
 bool ShatteringThrowTrigger::IsActive()
 {
-    if (!bot->HasSpell(SPELL_SHATTERING_THROW) || bot->HasSpellCooldown(SPELL_SHATTERING_THROW))
+    if (!bot->HasSpell(SPELL_SHATTERING_THROW) || PlayerbotCooldowns::Has(bot, SPELL_SHATTERING_THROW))
         return false;
 
     GuidVector enemies = AI_VALUE(GuidVector, "possible targets");

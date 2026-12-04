@@ -10,6 +10,7 @@
 #include "MovementActions.h"
 #include "Object.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotCooldowns.h"
 #include "Playerbots.h"
 #include "RtiTargetValue.h"
 #include "ScriptedCreature.h"
@@ -419,7 +420,7 @@ bool KologarnRubbleSlowdownTrigger::IsActive()
     if (!currentSkullUnit || !currentSkullUnit->IsAlive() || currentSkullUnit->GetEntry() != NPC_RUBBLE)
         return false;
 
-    if (bot->HasSpellCooldown(SPELL_FROST_TRAP))
+    if (PlayerbotCooldowns::Has(bot, SPELL_FROST_TRAP))
         return false;
 
     return true;

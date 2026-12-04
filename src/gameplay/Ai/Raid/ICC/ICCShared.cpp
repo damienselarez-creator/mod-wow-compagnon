@@ -8,6 +8,7 @@
 #include "ICCActions.h"
 #include "ICCScripts.h"
 #include "ICCTriggers.h"
+#include "PlayerbotCooldowns.h"
 #include "Playerbots.h"
 #include "ThreatManager.h"
 #include "Timer.h"
@@ -70,25 +71,25 @@ bool IccCastClassTaunt(Player* bot, PlayerbotAI* botAI, Unit* target)
     {
         case CLASS_PALADIN:
             if (threatReset)
-                bot->RemoveSpellCooldown(SPELL_TAUNT_PALADIN, true);
+                PlayerbotCooldowns::Reset(bot, SPELL_TAUNT_PALADIN, true);
             if (botAI->CastSpell("hand of reckoning", target))
                 return true;
             break;
         case CLASS_DEATH_KNIGHT:
             if (threatReset)
-                bot->RemoveSpellCooldown(SPELL_TAUNT_DK, true);
+                PlayerbotCooldowns::Reset(bot, SPELL_TAUNT_DK, true);
             if (botAI->CastSpell("dark command", target))
                 return true;
             break;
         case CLASS_DRUID:
             if (threatReset)
-                bot->RemoveSpellCooldown(SPELL_TAUNT_DRUID, true);
+                PlayerbotCooldowns::Reset(bot, SPELL_TAUNT_DRUID, true);
             if (botAI->CastSpell("growl", target))
                 return true;
             break;
         case CLASS_WARRIOR:
             if (threatReset)
-                bot->RemoveSpellCooldown(SPELL_TAUNT_WARRIOR, true);
+                PlayerbotCooldowns::Reset(bot, SPELL_TAUNT_WARRIOR, true);
             if (botAI->CastSpell("taunt", target))
                 return true;
             break;

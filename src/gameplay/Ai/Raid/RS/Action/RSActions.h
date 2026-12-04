@@ -10,6 +10,7 @@
 #include "AttackAction.h"
 #include "MovementActions.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotCooldowns.h"
 #include "Playerbots.h"
 #include "RSScripts.h"
 #include "RSShared.h"
@@ -78,25 +79,25 @@ inline bool RsCastClassTaunt(PlayerbotAI* botAI, Player* bot, Unit* target)
     {
         case CLASS_PALADIN:
             if (threatReset)
-                bot->RemoveSpellCooldown(RS_SPELL_TAUNT_PALADIN, true);
+                PlayerbotCooldowns::Reset(bot, RS_SPELL_TAUNT_PALADIN, true);
             if (botAI->CastSpell("hand of reckoning", target))
                 return true;
             break;
         case CLASS_DEATH_KNIGHT:
             if (threatReset)
-                bot->RemoveSpellCooldown(RS_SPELL_TAUNT_DK, true);
+                PlayerbotCooldowns::Reset(bot, RS_SPELL_TAUNT_DK, true);
             if (botAI->CastSpell("dark command", target))
                 return true;
             break;
         case CLASS_DRUID:
             if (threatReset)
-                bot->RemoveSpellCooldown(RS_SPELL_TAUNT_DRUID, true);
+                PlayerbotCooldowns::Reset(bot, RS_SPELL_TAUNT_DRUID, true);
             if (botAI->CastSpell("growl", target))
                 return true;
             break;
         case CLASS_WARRIOR:
             if (threatReset)
-                bot->RemoveSpellCooldown(RS_SPELL_TAUNT_WARRIOR, true);
+                PlayerbotCooldowns::Reset(bot, RS_SPELL_TAUNT_WARRIOR, true);
             if (botAI->CastSpell("taunt", target))
                 return true;
             break;

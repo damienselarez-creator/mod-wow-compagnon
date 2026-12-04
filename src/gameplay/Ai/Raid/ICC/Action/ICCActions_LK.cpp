@@ -11,6 +11,7 @@
 #include "Multiplier.h"
 #include "NearestNpcsValue.h"
 #include "ObjectAccessor.h"
+#include "PlayerbotCooldowns.h"
 #include "Playerbots.h"
 #include "RtiValue.h"
 #include "Vehicle.h"
@@ -4210,7 +4211,7 @@ bool IccLichKingAddsAction::HandleVileSpiritMechanics()
                           MovementPriority::MOVEMENT_FORCED, true, false);
         }
 
-        if (distToCenter <= HUNTER_DROP_TOLERANCE && !bot->HasSpellCooldown(SPELL_FROST_TRAP1))
+        if (distToCenter <= HUNTER_DROP_TOLERANCE && !PlayerbotCooldowns::Has(bot, SPELL_FROST_TRAP1))
         {
             if (botAI->CastSpell("frost trap", bot))
                 return true;

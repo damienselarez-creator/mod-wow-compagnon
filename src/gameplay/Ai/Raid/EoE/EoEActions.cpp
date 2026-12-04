@@ -6,6 +6,7 @@
 
 #include "EoEActions.h"
 #include "EoETriggers.h"
+#include "PlayerbotCooldowns.h"
 #include "Playerbots.h"
 
 bool MalygosPositionAction::Execute(Event /*event*/)
@@ -362,7 +363,7 @@ bool EoEDrakeAttackAction::CastDrakeSpellAction(Unit* target, uint32 spellId, ui
     if (botAI->CanCastVehicleSpell(spellId, target))
         if (botAI->CastVehicleSpell(spellId, target))
         {
-            vehicleBase->AddSpellCooldown(spellId, 0, cooldown);
+            PlayerbotCooldowns::Add(vehicleBase, spellId, 0, cooldown);
             return true;
         }
     return false;

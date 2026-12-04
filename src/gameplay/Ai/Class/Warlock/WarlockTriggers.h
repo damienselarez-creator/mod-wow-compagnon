@@ -10,6 +10,7 @@
 #include "CureTriggers.h"
 #include "GenericTriggers.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotCooldowns.h"
 #include "Playerbots.h"
 #include "RtiTriggers.h"
 #include "Trigger.h"
@@ -97,7 +98,7 @@ public:
 
         for (uint32 spellId : soulstoneSpellIds)
         {
-            if (!bot->HasSpellCooldown(spellId))
+            if (!PlayerbotCooldowns::Has(bot, spellId))
                 return true;  // Ready to use
         }
 

@@ -7,6 +7,7 @@
 #include "DruidActions.h"
 #include "AoeValues.h"
 #include "Event.h"
+#include "PlayerbotCooldowns.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
 #include "TargetValue.h"
@@ -219,7 +220,7 @@ bool CastInnervateOnHealerAction::isPossible()
         return false;
 
     uint32 spellId = AI_VALUE2(uint32, "spell id", "innervate");
-    return spellId && !bot->HasSpellCooldown(spellId);
+    return spellId && !PlayerbotCooldowns::Has(bot, spellId);
 }
 
 std::vector<NextAction> CastInnervateOnHealerAction::getPrerequisites()

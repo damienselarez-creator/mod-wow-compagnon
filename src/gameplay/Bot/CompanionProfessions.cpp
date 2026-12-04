@@ -2,12 +2,13 @@
  * WoW Compagnon, GNU GPL v2 or later. See the preserved component author notices.
  */
 #include "CompanionProfessions.h"
-#include "CompanionErrands.h"
-#include "CompanionErrandPolicy.h"
-#include "CompanionGoals.h"
-#include "CompanionFarmProjectPolicy.h"
 #include "CastCustomSpellAction.h"
+#include "CompanionErrandPolicy.h"
+#include "CompanionErrands.h"
+#include "CompanionFarmProjectPolicy.h"
+#include "CompanionGoals.h"
 #include "ItemUsageValue.h"
+#include "PlayerbotCooldowns.h"
 #include "Playerbots.h"
 #include "PlayerbotSpellRepository.h"
 #include "ProfessionPlan.h"
@@ -50,7 +51,7 @@ CompanionProfessionPlan PlanCompanionProfession(PlayerbotAI* ai, std::set<uint32
         auto const* skill = PlayerbotSpellRepository::Instance().GetSkillLine(id);
         if (!spell || !skill || !IsProfessionSkill(skill->SkillLine) || !bot->HasSkill(skill->SkillLine) ||
             skill->MinSkillLineRank > bot->GetPureSkillValue(skill->SkillLine) ||
-            known->State == PLAYERSPELL_REMOVED || !known->Active || rejected.count(id) || bot->HasSpellCooldown(id) ||
+            known->State == PLAYERSPELL_REMOVED || !known->Active || rejected.count(id) || PlayerbotCooldowns::Has(bot, id) ||
             spell->Effects[EFFECT_0].Effect != SPELL_EFFECT_CREATE_ITEM ||
             !spell->Effects[EFFECT_0].ItemType)
             continue;

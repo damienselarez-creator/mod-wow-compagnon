@@ -6,6 +6,7 @@
 
 #include "WarriorActions.h"
 #include "AiFactory.h"
+#include "PlayerbotCooldowns.h"
 #include "Playerbots.h"
 
 namespace
@@ -30,7 +31,7 @@ bool CastBerserkerRageAction::isPossible()
     if (!bot->HasSpell(spellId))
         return false;
 
-    if (bot->HasSpellCooldown(spellId))
+    if (PlayerbotCooldowns::Has(bot, spellId))
         return false;
 
     return true;
@@ -115,7 +116,7 @@ Unit* CastVigilanceAction::GetTarget()
 
 bool CastRetaliationAction::isUseful()
 {
-    if (!bot->HasSpell(SPELL_RETALIATION) || bot->HasSpellCooldown(SPELL_RETALIATION) ||
+    if (!bot->HasSpell(SPELL_RETALIATION) || PlayerbotCooldowns::Has(bot, SPELL_RETALIATION) ||
         bot->HasAura(SPELL_RETALIATION))
     {
         return false;
@@ -192,7 +193,7 @@ bool CastShatteringThrowAction::Execute(Event /*event*/)
 
 bool CastShatteringThrowAction::isUseful()
 {
-    if (!bot->HasSpell(SPELL_SHATTERING_THROW) || bot->HasSpellCooldown(SPELL_SHATTERING_THROW))
+    if (!bot->HasSpell(SPELL_SHATTERING_THROW) || PlayerbotCooldowns::Has(bot, SPELL_SHATTERING_THROW))
         return false;
 
     GuidVector enemies = AI_VALUE(GuidVector, "possible targets");

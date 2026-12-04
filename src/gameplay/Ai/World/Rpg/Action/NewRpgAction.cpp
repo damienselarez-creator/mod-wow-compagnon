@@ -4,18 +4,21 @@
  * or (at your option) any later version.
  */
 
-#include "CompanionLearningRoute.h"
 #include "NewRpgAction.h"
 #include "AreaDefines.h"
 #include "BroadcastHelper.h"
 #include "CellImpl.h"
 #include "ChatHelper.h"
+#include "CompanionElevatorRoute.h"
+#include "CompanionFarming.h"
+#include "CompanionLearningRoute.h"
 #include "ConditionMgr.h"
 #include "DBCStores.h"
+#include "G3D/Vector2.h"
 #include "GossipDef.h"
 #include "GridNotifiersImpl.h"
-#include "IVMapMgr.h"
 #include "Item.h"
+#include "IVMapMgr.h"
 #include "Log.h"
 #include "Map.h"
 #include "MotionMaster.h"
@@ -30,21 +33,19 @@
 #include "PathGenerator.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
-#include "CompanionElevatorRoute.h"
-#include "CompanionFarming.h"
+#include "PlayerbotCooldowns.h"
 #include "PlayerbotTextMgr.h"
 #include "QuestDef.h"
 #include "Random.h"
-#include "SharedDefines.h"
 #include "SelfbotQuestSurvey.h"
+#include "SharedDefines.h"
+#include "SmartScriptMgr.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
-#include "SmartScriptMgr.h"
 #include "Timer.h"
 #include "TravelMgr.h"
 #include "WaypointMovementGenerator.h"
-#include "G3D/Vector2.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -1065,7 +1066,7 @@ bool NewRpgDoQuestAction::TryUseQuestItem(NewRpgInfo::DoQuest const& data)
             return true;
         }
 
-        if (bot->HasSpellCooldown(spell->Id))
+        if (PlayerbotCooldowns::Has(bot, spell->Id))
         {
             audit("spell_cooldown");
             continue;

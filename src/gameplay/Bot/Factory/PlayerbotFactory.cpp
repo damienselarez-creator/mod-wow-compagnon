@@ -5,14 +5,13 @@
  */
 
 #include "PlayerbotFactory.h"
-#include "CompanionVocation.h"
-#include "CompanionGoals.h"
-#include "PlayerbotsDatabase.h"
 #include "AccountMgr.h"
 #include "AiFactory.h"
 #include "AiObjectContext.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
+#include "CompanionGoals.h"
+#include "CompanionVocation.h"
 #include "DBCStores.h"
 #include "DBCStructure.h"
 #include "GuildMgr.h"
@@ -29,16 +28,18 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "PlayerbotCooldowns.h"
 #include "PlayerbotGuildMgr.h"
 #include "PlayerbotRepository.h"
 #include "Playerbots.h"
+#include "PlayerbotsDatabase.h"
 #include "QuestDef.h"
 #include "RandomItemMgr.h"
 #include "RandomPlayerbotFactory.h"
 #include "ReputationMgr.h"
 #include "SharedDefines.h"
-#include "StatsWeightCalculator.h"
 #include "SpellMgr.h"
+#include "StatsWeightCalculator.h"
 #include "Trainer.h"
 #include "World.h"
 #include <array>
@@ -818,7 +819,7 @@ void PlayerbotFactory::Randomize(bool incremental)
         }
     }
     ClearInventory();
-    bot->RemoveAllSpellCooldown();
+    PlayerbotCooldowns::ResetAll(bot);
     UnbindInstance();
 
     bot->GiveLevel(level);

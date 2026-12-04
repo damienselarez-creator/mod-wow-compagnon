@@ -11,6 +11,7 @@
 #include "Multiplier.h"
 #include "NearestNpcsValue.h"
 #include "ObjectAccessor.h"
+#include "PlayerbotCooldowns.h"
 #include "Playerbots.h"
 #include "RtiValue.h"
 #include "Vehicle.h"
@@ -1539,7 +1540,7 @@ bool IccPutricideAbominationAction::TryRegurgitate(Unit* abo, Unit* target)
     if (!spellId)
         return false;
 
-    if (abo->HasSpellCooldown(spellId))
+    if (PlayerbotCooldowns::Has(abo, spellId))
         return false;
 
     SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
@@ -1557,7 +1558,7 @@ bool IccPutricideAbominationAction::TryRegurgitate(Unit* abo, Unit* target)
     targets.SetUnitTarget(target);
     spell->prepare(&targets);
 
-    abo->AddSpellCooldown(spellId, 0, 1000);
+    PlayerbotCooldowns::Add(abo, spellId, 0, 1000);
     return true;
 }
 
@@ -1578,11 +1579,11 @@ bool IccPutricideAbominationAction::TryEatOoze(Unit* abo, Unit* puddle)
     if (!spellId)
         return true;
 
-    if (abo->HasSpellCooldown(spellId))
+    if (PlayerbotCooldowns::Has(abo, spellId))
         return true;
 
     if (botAI->CanCastVehicleSpell(spellId, puddle) && botAI->CastVehicleSpell(spellId, puddle))
-        abo->AddSpellCooldown(spellId, 0, 1000);
+        PlayerbotCooldowns::Add(abo, spellId, 0, 1000);
 
     return true;
 }
@@ -1652,10 +1653,10 @@ bool IccPutricideAbominationAction::Execute(Event /*event*/)
         if (abo)
         {
             uint32 msSpellId = AI_VALUE2(uint32, "vehicle spell id", "Mutated Slash");
-            if (msSpellId && !abo->HasSpellCooldown(msSpellId) && botAI->CanCastVehicleSpell(msSpellId, slashTarget) &&
+            if (msSpellId && !PlayerbotCooldowns::Has(abo, msSpellId) && botAI->CanCastVehicleSpell(msSpellId, slashTarget) &&
                 botAI->CastVehicleSpell(msSpellId, slashTarget))
             {
-                abo->AddSpellCooldown(msSpellId, 0, 1000);
+                PlayerbotCooldowns::Add(abo, msSpellId, 0, 1000);
                 return true;
             }
         }

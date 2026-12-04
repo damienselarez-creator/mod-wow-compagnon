@@ -3,10 +3,11 @@
  * Released under GNU GPL v2 or later; see AUTHORS.
  */
 #include "CompanionRotation.h"
-#include "CompanionCombat.h"
 #include "AiFactory.h"
-#include "GenericSpellActions.h"
+#include "CompanionCombat.h"
 #include "GenericBuffUtils.h"
+#include "GenericSpellActions.h"
+#include "PlayerbotCooldowns.h"
 #include "Playerbots.h"
 #include "SpellAuraEffects.h"
 
@@ -136,10 +137,7 @@ float CompanionRotationPriority(PlayerbotAI* ai, Action* action, float relevance
         a.effectDelay += uint32(1000.0f * std::max(5.0f, bot->GetDistance(target)) / info->Speed);
     a.duration = uint32(std::max(0, info->GetDuration()));
     a.cooldown = info->GetRecoveryTime();
-    a.cooldownRemaining = bot->GetSpellCooldownDelay(id);
-    for (auto const& pair : bot->GetSpellCooldownMap())
-        if (info->GetCategory() && pair.second.category == info->GetCategory())
-            a.cooldownRemaining = std::max(a.cooldownRemaining, bot->GetSpellCooldownDelay(pair.first));
+    a.cooldownRemaining = PlayerbotCooldowns::RemainingWithCategory(bot, info);
     a.rageCost = info->PowerType == POWER_RAGE;
     a.cost = uint32(std::max(0, info->CalcPowerCost(bot, info->GetSchoolMask())));
     uint32 directHeals = 0;

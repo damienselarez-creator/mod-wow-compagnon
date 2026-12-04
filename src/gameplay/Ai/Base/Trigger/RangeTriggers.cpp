@@ -8,6 +8,7 @@
 #include "CompanionCombat.h"
 #include "MoveSplineInit.h"
 #include "PlayerbotAIConfig.h"
+#include "PlayerbotCooldowns.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
@@ -63,7 +64,7 @@ bool EnemyTooCloseForAutoShotTrigger::IsActive()
     if (!spellId)
         trapToCast = false;
 
-    if (spellId && bot->HasSpellCooldown(spellId))
+    if (spellId && PlayerbotCooldowns::Has(bot, spellId))
         trapToCast = false;
 
     return !trapToCast && (target->GetVictim() != bot || target->isFrozen() || target->HasRootAura()) &&

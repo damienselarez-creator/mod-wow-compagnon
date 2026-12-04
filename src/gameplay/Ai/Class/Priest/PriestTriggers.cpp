@@ -7,6 +7,7 @@
 #include "PriestTriggers.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotCooldowns.h"
 #include "Playerbots.h"
 
 bool ShadowProtectionTrigger::IsActive()
@@ -35,7 +36,7 @@ bool InnerFireTrigger::IsActive()
 bool FearWardOnMainTankTrigger::IsActive()
 {
     uint32 const spellId = AI_VALUE2(uint32, "spell id", spell);
-    if (!spellId || bot->HasSpellCooldown(spellId))
+    if (!spellId || PlayerbotCooldowns::Has(bot, spellId))
         return false;
 
     return BuffOnMainTankTrigger::IsActive();
@@ -43,7 +44,7 @@ bool FearWardOnMainTankTrigger::IsActive()
 
 bool ShadowformTrigger::IsActive() { return !botAI->HasAura("shadowform", bot); }
 
-bool ShadowfiendTrigger::IsActive() { return BoostTrigger::IsActive() && !bot->HasSpellCooldown(34433); }
+bool ShadowfiendTrigger::IsActive() { return BoostTrigger::IsActive() && !PlayerbotCooldowns::Has(bot, 34433); }
 
 BindingHealTrigger::BindingHealTrigger(PlayerbotAI* botAI)
     : PartyMemberLowHealthTrigger(botAI, "binding heal", sPlayerbotAIConfig.lowHealth, 0)

@@ -6,6 +6,7 @@
 
 #include "RogueTriggers.h"
 #include "GenericTriggers.h"
+#include "PlayerbotCooldowns.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
 
@@ -38,7 +39,7 @@ bool UnstealthTrigger::IsActive()
 
 bool StealthTrigger::IsActive()
 {
-    if (bot->HasAura(SPELL_STEALTH) || bot->IsInCombat() || bot->HasSpellCooldown(SPELL_STEALTH))
+    if (bot->HasAura(SPELL_STEALTH) || bot->IsInCombat() || PlayerbotCooldowns::Has(bot, SPELL_STEALTH))
         return false;
 
     float distance = 30.f;
@@ -78,7 +79,7 @@ bool SprintTrigger::IsPossible() { return bot->HasSpell(SPELL_SPRINT_RANK_1); }
 
 bool SprintTrigger::IsActive()
 {
-    if (bot->HasSpellCooldown(SPELL_SPRINT_RANK_1))
+    if (PlayerbotCooldowns::Has(bot, SPELL_SPRINT_RANK_1))
         return false;
 
     float distance = botAI->GetMaster() ? 45.0f : 35.0f;

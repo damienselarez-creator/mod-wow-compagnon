@@ -7,6 +7,7 @@
 #include "DKActions.h"
 #include "Duration.h"
 #include "GenericSpellActions.h"
+#include "PlayerbotCooldowns.h"
 #include "Playerbots.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -44,7 +45,7 @@ bool CastRaiseDeadAction::Execute(Event event)
 
     const uint32_t spellId = AI_VALUE2(uint32_t, "spell id", spell);
 
-    bot->AddSpellCooldown(spellId, 0, 3 * 60 * 1000);
+    PlayerbotCooldowns::Add(bot, spellId, 0, 3 * 60 * 1000);
 
     return true;
 }
