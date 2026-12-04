@@ -11,9 +11,12 @@
 #include "FleeManager.h"
 #include "GameObject.h"
 #include "LastMovementValue.h"
+#include "CompanionElevatorRoute.h"
 #include "LootObjectStack.h"
+#include "QuestCorpseLoot.h"
 #include "Map.h"
 #include "MotionMaster.h"
+#include "MoveSplineInit.h"
 #include "MoveSplineInitArgs.h"
 #include "MovementGenerator.h"
 #include "ObjectDefines.h"
@@ -35,6 +38,7 @@
 #include "Vehicle.h"
 #include "WaypointMovementGenerator.h"
 #include "G3D/Vector3.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <iomanip>
@@ -185,6 +189,57 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
     }
 
     bool generatePath = !bot->IsFlying() && !bot->isSwimming();
+    if (IsSelfBot(bot) && bot->IsAlive() && generatePath && !bot->GetVehicle() && !bot->GetTransport())
+    {
+        if (mapId != bot->GetMapId() || bot->IsFalling())
+            return false;
+
+        PathGenerator groundPath(bot);
+        if (!groundPath.CalculatePath(x, y, z))
+            return false;
+
+        auto const type = groundPath.GetPathType();
+        auto const& points = groundPath.GetPath();
+        if ((type != PATHFIND_NORMAL && (normal_only || type != PATHFIND_INCOMPLETE)) || points.size() < 2)
+            return false;
+
+        auto const& end = points.back();
+        if (bot->GetExactDist(end.x, end.y, end.z) < 0.1f)
+            return false;
+
+        auto const* map = bot->GetMap();
+        for (std::size_t i = 1; i < points.size(); ++i)
+        {
+            auto const& from = points[i - 1];
+            auto const& to = points[i];
+            if (!map->isInLineOfSight(from.x, from.y, from.z + 0.5f, to.x, to.y, to.z + 0.5f,
+                                      bot->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS, VMAP::ModelIgnoreFlags::Nothing))
+                return false;
+        }
+
+        if (bot->IsSitState())
+            bot->SetStandState(UNIT_STAND_STATE_STAND);
+
+        // Executing the validated points avoids MovePoint's straight-line fallback.
+        bot->GetMotionMaster()->Clear();
+        Movement::MoveSplineInit movement(bot);
+        movement.MovebyPath(points);
+        if (backwards)
+            movement.SetOrientationInversed();
+
+        int32 duration = movement.Launch();
+        if (duration <= 0)
+            return false;
+
+        float delay = static_cast<float>(duration);
+        if (lessDelay)
+            delay -= botAI->GetReactDelay();
+
+        delay = std::clamp(delay, 0.0f, static_cast<float>(sPlayerbotAIConfig.maxWaitForMove));
+        AI_VALUE(LastMovement&, "last movement").Set(mapId, end.x, end.y, end.z, bot->GetOrientation(), delay, priority);
+        return true;
+    }
+
     bool disableMoveSplinePath =
         sPlayerbotAIConfig.disableMoveSplinePath >= 2 ||
         (sPlayerbotAIConfig.disableMoveSplinePath == 1 && bot->InBattleground());
@@ -914,7 +969,8 @@ bool MovementAction::IsWaitingForLastMove(MovementPriority priority)
 
 bool MovementAction::IsMovingAllowed()
 {
-    return botAI->CanMove();
+    auto const* elevator = GetCompanionElevatorRoute(botAI);
+    return (!elevator || !elevator->OwnsTransport()) && botAI->CanMove();
 }
 
 bool MovementAction::Follow(Unit* target, float distance) { return Follow(target, distance, GetFollowAngle()); }
@@ -2603,7 +2659,9 @@ bool RunAwayAction::Execute(Event /*event*/) { return Flee(AI_VALUE(Unit*, "grou
 bool MoveToLootAction::Execute(Event /*event*/)
 {
     LootObject loot = AI_VALUE(LootObject, "loot target");
-    if (!loot.IsLootPossible(bot))
+    bool const approachQuestCorpse = !botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT) &&
+        loot.guid.IsCreature() && FindNeededQuestCorpseItem(bot, botAI->GetCreature(loot.guid));
+    if (!loot.IsLootPossible(bot, !approachQuestCorpse))
         return false;
 
     return MoveNear(loot.GetWorldObject(bot), sPlayerbotAIConfig.contactDistance);

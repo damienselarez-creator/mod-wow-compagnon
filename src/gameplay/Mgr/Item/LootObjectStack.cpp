@@ -8,10 +8,31 @@
 #include "LootMgr.h"
 #include "Object.h"
 #include "ObjectAccessor.h"
+#include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "QuestCorpseLoot.h"
 #include "Unit.h"
 
 #define MAX_LOOT_OBJECT_COUNT 200
+
+uint32 FindNeededQuestCorpseItem(Player* player, Creature* creature)
+{
+    if (!creature || creature->IsAlive())
+        return 0;
+
+    Loot& loot = creature->loot;
+    for (uint32 slot = 0, count = loot.GetMaxSlotInLootFor(player); slot < count; ++slot)
+    {
+        QuestItem* questItem = nullptr;
+        LootItem const* item = loot.LootItemInSlot(slot, player, &questItem);
+        if (item && !item->is_looted && (questItem || !item->is_blocked) &&
+            (!item->rollWinnerGUID || item->rollWinnerGUID == player->GetGUID()) &&
+            item->AllowedForPlayer(player, creature->GetGUID()) && player->HasQuestForItem(item->itemid))
+            return item->itemid;
+    }
+
+    return 0;
+}
 
 LootTarget::LootTarget(ObjectGuid guid) : guid(guid), asOfTime(time(nullptr)) {}
 
@@ -65,8 +86,12 @@ void LootObject::Refresh(Player* bot, ObjectGuid lootGUID)
     Creature* creature = botAI->GetCreature(lootGUID);
     if (creature && creature->getDeathState() == DeathState::Corpse)
     {
-        if (creature->HasFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_LOOTABLE))
+        if (creature->HasDynamicFlag(UNIT_DYNFLAG_LOOTABLE))
+        {
             guid = lootGUID;
+            if (FindNeededQuestCorpseItem(bot, creature) && bot->isAllowedToLoot(creature))
+                return;
+        }
 
         if (creature->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_SKINNABLE))
         {
@@ -393,6 +418,12 @@ LootObject LootObjectStack::GetNearest(float maxDistance)
 
     LootObject nearest;
     float nearestDistance = std::numeric_limits<float>::max();
+    bool nearestHasQuestItem = false;
+    PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
+    float const rangedDistance = std::max(sPlayerbotAIConfig.spellDistance, sPlayerbotAIConfig.shootDistance);
+    bool const canApproach = ai && !ai->HasStrategy("stay", BOT_STATE_NON_COMBAT);
+    float const questDistance = canApproach ?
+        std::max(maxDistance, rangedDistance + INTERACTION_DISTANCE) : maxDistance;
 
     LootTargetList safeCopy(availableLoot);
     for (LootTargetList::iterator i = safeCopy.begin(); i != safeCopy.end(); i++)
@@ -405,15 +436,28 @@ LootObject LootObjectStack::GetNearest(float maxDistance)
 
         float distance = bot->GetDistance(worldObj);
 
-        if (distance >= nearestDistance || (maxDistance && distance > maxDistance))
+        if (maxDistance && distance > questDistance)
+            continue;
+
+        Creature* creature = worldObj->ToCreature();
+        bool const hasQuestItem = creature && creature->getDeathState() == DeathState::Corpse &&
+            creature->HasDynamicFlag(UNIT_DYNFLAG_LOOTABLE) && FindNeededQuestCorpseItem(bot, creature);
+        if (!hasQuestItem && maxDistance && distance > maxDistance)
+            continue;
+        if (hasQuestItem == nearestHasQuestItem ? distance >= nearestDistance : nearestHasQuestItem)
             continue;
 
         LootObject lootObject(bot, guid);
+        if (ai && ai->selfbotCycle.enabled && IsSelfBot(bot) && bot->GetName() == "Brumecorne" &&
+            distance > 8.0f && (lootObject.skillId == SKILL_HERBALISM || lootObject.skillId == SKILL_MINING ||
+                lootObject.skillId == SKILL_SKINNING))
+            continue;
 
-        if (!lootObject.IsLootPossible(bot))
+        if (!lootObject.IsLootPossible(bot, !(canApproach && hasQuestItem)))
             continue;
 
         nearestDistance = distance;
+        nearestHasQuestItem = hasQuestItem;
         nearest = lootObject;
     }
 

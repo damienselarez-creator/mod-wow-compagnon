@@ -76,8 +76,8 @@ bool CompanionLootSources::Load()
     return true;
 }
 
-bool CompanionLootSources::Has(CompanionLootSourceIndex::Kind kind, uint32_t entry, uint32_t item)
+bool CompanionLootSources::Has(CompanionLootSourceIndex::Kind kind, uint32_t entry, uint32_t item, bool includeQuest)
 {
     auto index = CompanionLootConnection::index.load();
-    return index && index->Has(kind, entry, item);
+    return index && index->Has(kind, entry, item, 1, 0, 0, includeQuest);
 }

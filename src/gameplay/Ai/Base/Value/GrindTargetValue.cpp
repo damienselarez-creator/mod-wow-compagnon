@@ -5,11 +5,47 @@
  */
 
 #include "GrindTargetValue.h"
+#include "CompanionLootSources.h"
 #include "NewRpgInfo.h"
 #include "Playerbots.h"
 #include "ReputationMgr.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
+#include "World.h"
+
+namespace
+{
+    bool IsSafeSoloPull(Creature const& target, Player const& bot, GuidVector const& nearby, PlayerbotAI& ai)
+    {
+        int32 const level = bot.GetLevel();
+        if (target.GetLevel() > level + 1 || target.GetCreatureTemplate()->rank != CREATURE_ELITE_NORMAL)
+            return false;
+
+        float const assistanceRadius = sWorld->getFloatConfig(CONFIG_CREATURE_FAMILY_ASSISTANCE_RADIUS);
+        uint32 weakAdds = 0;
+        for (ObjectGuid const guid : nearby)
+        {
+            if (guid == target.GetGUID())
+                continue;
+            Unit* unit = ai.GetUnit(guid);
+            Creature* add = unit ? unit->ToCreature() : nullptr;
+            if (!add || !add->IsInWorld() || !add->IsAlive() || !add->IsHostileTo(&bot) ||
+                !add->IsWithinLOSInMap(&target))
+                continue;
+
+            bool const assists = add->IsWithinDistInMap(&target, assistanceRadius) && add->CanAssistTo(&target, &bot);
+            bool const nearbyAggro = add->HasReactState(REACT_AGGRESSIVE) &&
+                add->IsWithinDistInMap(&target, add->GetAggroRange(&bot));
+            if (!assists && !nearbyAggro)
+                continue;
+
+            if (add->GetCreatureTemplate()->rank != CREATURE_ELITE_NORMAL || add->GetLevel() > level - 2 ||
+                target.GetLevel() > level - 2 || ++weakAdds > 1)
+                return false;
+        }
+        return true;
+    }
+}
 
 Unit* GrindTargetValue::Calculate()
 {
@@ -51,6 +87,13 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount)
     if (targets.empty())
         return nullptr;
 
+    bool const cautiousSolo = !bot->InBattleground() && IsSelfBot(bot) &&
+        (!group || group->GetMembersCount() <= 1);
+    bool const questCycle = botAI->selfbotCycle.enabled && IsSelfBot(bot) &&
+        botAI->rpgInfo.GetStatus() == RPG_DO_QUEST;
+    bool const focused = botAI->selfbotCycle.enabled && IsSelfBot(bot) && bot->GetName() == "Brumecorne";
+    if (focused && !questCycle)
+        return nullptr;
     float distance = 0;
     Unit* result = nullptr;
     std::unordered_map<uint32, bool> needForQuestMap;
@@ -71,7 +114,8 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount)
         if (!bot->IsHostileTo(unit) && unit->GetNpcFlags() != UNIT_NPC_FLAG_NONE)
             continue;
 
-        if (!bot->isHonorOrXPTarget(unit))
+        bool const givesExperience = bot->isHonorOrXPTarget(unit);
+        if (!givesExperience && !questCycle)
             continue;
 
         if (abs(bot->GetPositionZ() - unit->GetPositionZ()) > INTERACTION_DISTANCE)
@@ -111,7 +155,7 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount)
         if (unit->ToCreature())
             aggroRange = std::min(30.0f, unit->ToCreature()->GetAggroRange(bot) + 10.0f);
         bool outOfAggro = unit->ToCreature() && bot->GetDistance(unit) > aggroRange;
-        if (inactiveGrindStatus && outOfAggro)
+        if (questCycle || (inactiveGrindStatus && outOfAggro))
         {
             if (needForQuestMap.find(unit->GetEntry()) == needForQuestMap.end())
                 needForQuestMap[unit->GetEntry()] = needForQuest(unit);
@@ -119,6 +163,11 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount)
             if (!needForQuestMap[unit->GetEntry()])
                 continue;
         }
+
+        if (cautiousSolo)
+            if (Creature const* creature = unit->ToCreature())
+                if (!IsSafeSoloPull(*creature, *bot, targets, *botAI))
+                    continue;
 
         if (group)
         {
@@ -154,6 +203,31 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount)
 bool GrindTargetValue::needForQuest(Unit* target)
 {
     QuestStatusMap& questMap = bot->getQuestStatusMap();
+    if (botAI->selfbotCycle.enabled && IsSelfBot(bot) && bot->GetName() == "Brumecorne")
+    {
+        auto const* active = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+        if (!active || bot->GetQuestStatus(active->questId) != QUEST_STATUS_INCOMPLETE)
+            return false;
+        auto const* quest = sObjectMgr->GetQuestTemplate(active->questId);
+        auto const status = questMap.find(active->questId);
+        auto const* creature = target->ToCreature();
+        if (!quest || status == questMap.end() || !creature)
+            return false;
+
+        for (uint32 i = 0; i < QUEST_OBJECTIVES_COUNT; ++i)
+            if (quest->RequiredNpcOrGo[i] == int32(target->GetEntry()) &&
+                status->second.CreatureOrGOCount[i] < quest->RequiredNpcOrGoCount[i])
+                return true;
+
+        uint32 const loot = creature->GetCreatureTemplate()->lootid;
+        for (uint32 i = 0; loot && i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
+            if (status->second.ItemCount[i] < quest->RequiredItemCount[i] &&
+                CompanionLootSources::Has(CompanionLootSourceIndex::Kind::Creature, loot,
+                    quest->RequiredItemId[i], true))
+                return true;
+
+        return false;
+    }
     for (auto& quest : questMap)
     {
         Quest const* questTemplate = sObjectMgr->GetQuestTemplate(quest.first);

@@ -3,6 +3,7 @@
 #include "SelfbotProfessions.h"
 
 #include "EventMap.h"
+#include "GameEventCreatureSpawn.h"
 #include "LootObjectStack.h"
 #include "MotionMaster.h"
 #include "NewRpgBaseAction.h"
@@ -83,11 +84,15 @@ struct SelfbotProfessionState
     EventMap events;
     bool ready = true;
     bool trainingDue = true;
+    bool trainerBudgetBlocked = false;
+    bool trainerRetryPending = false;
+    std::string trainerStatus;
     bool hasSource = false;
     bool awaitingCraft = false;
     uint32 outputBefore = 0;
     uint32 skillBefore = 0;
     uint32 moneyFloor = 0;
+    float bestTrainerDistance = 0.0f;
     uint32 skill = 0;
     uint32 baseline = 0;
     uint32 obtained = 0;
@@ -219,8 +224,42 @@ namespace
             return WorkSource();
         }
 
+        bool ExecuteTraining(bool* completed)
+        {
+            if (bot->GetMap()->IsDungeon() || bot->InBattleground() || bot->GetLootGUID())
+                return false;
+            if (state.map != bot->GetMapId())
+                return false;
+            if (!state.ready)
+                return IsVisitingTrainer();
+            if (!IsVisitingTrainer() && (!state.trainingDue || state.hasSource || !state.steps.empty()))
+                return false;
+
+            state.ready = false;
+            state.events.RescheduleEvent(Decision, Milliseconds(1000));
+            if (!IsVisitingTrainer())
+            {
+                state.trainingDue = false;
+                state.events.RescheduleEvent(RetryTraining, Milliseconds(60000));
+                if (!FindTrainer())
+                {
+                    if (completed)
+                        *completed = !state.trainerBudgetBlocked && !state.trainerRetryPending;
+                    return false;
+                }
+            }
+
+            VisitTrainer();
+            return true;
+        }
+
     private:
         SelfbotProfessionState& state;
+
+        bool IsVisitingTrainer() const
+        {
+            return state.hasSource && state.source.kind == SourceKind::Trainer;
+        }
 
         bool WantedProfession(uint32 id) const
         {
@@ -268,7 +307,10 @@ namespace
         {
             state.source = source;
             state.hasSource = true;
-            state.events.RescheduleEvent(SourceExpired, Milliseconds(900000));
+            bool const trainer = source.kind == SourceKind::Trainer;
+            state.events.RescheduleEvent(SourceExpired, Milliseconds(trainer ? 60000 : 900000));
+            state.bestTrainerDistance = bot->GetExactDist(source.position);
+            state.trainerStatus.clear();
             state.events.CancelEvent(MissingSpawn);
             botAI->rpgInfo.ChangeToRest();
             bot->StopMoving();
@@ -416,6 +458,8 @@ namespace
 
         bool FindTrainer()
         {
+            state.trainerBudgetBlocked = false;
+            bool inaccessible = false;
             double best = std::numeric_limits<double>::max();
             Source selected;
             bool found = false;
@@ -425,26 +469,43 @@ namespace
                 if (!stored)
                     continue;
                 auto const& data = *stored;
-                if (!Near(data.mapid, data.posX, data.posY, data.posZ) || !(data.phaseMask & bot->GetPhaseMask()))
+                if (!Near(data.mapid, data.posX, data.posY, data.posZ) || !(data.phaseMask & bot->GetPhaseMask()) ||
+                    data.poolId || IsGameEventCreatureSpawn(spawn))
                     continue;
                 auto const* creature = sObjectMgr->GetCreatureTemplate(data.id);
-                auto* trainer = sObjectMgr->GetTrainer(data.id);
-                if (!creature || !trainer || trainer->GetTrainerType() != Trainer::Type::Tradeskill ||
+                auto const* trainer = sObjectMgr->GetTrainer(data.id);
+                if (!creature || !trainer || !((data.npcflag ? data.npcflag : creature->npcflag) & UNIT_NPC_FLAG_TRAINER) ||
                     !FriendlyTemplate(bot, creature) || !trainer->IsTrainerValidForPlayer(bot))
+                    continue;
+                bool const classTrainer = trainer->GetTrainerType() == Trainer::Type::Class;
+                if (!classTrainer && trainer->GetTrainerType() != Trainer::Type::Tradeskill)
                     continue;
                 Source source{SourceKind::Trainer, data.id, spawn,
                     WorldPosition(data.mapid, data.posX, data.posY, data.posZ)};
-                if (state.rejectedSources.count(source.Key()))
-                    continue;
                 for (auto const& spell : trainer->GetSpells())
                 {
                     uint32 profession = IsProfession(spell.ReqSkillLine) ? spell.ReqSkillLine :
                                         SpellProfession(spell.SpellId);
-                    if (!WantedProfession(profession) || !trainer->CanTeachSpell(bot, &spell) ||
-                        uint64(spell.MoneyCost) + state.moneyFloor > bot->GetMoney())
+                    if ((!classTrainer && !WantedProfession(profession)) || !trainer->CanTeachSpell(bot, &spell))
                         continue;
+                    if (state.rejectedSources.count(source.Key()))
+                    {
+                        inaccessible = true;
+                        continue;
+                    }
+                    if (uint64(spell.MoneyCost) + state.moneyFloor > bot->GetMoney())
+                    {
+                        if (!state.trainerBudgetBlocked && bot->GetName() == "Brumecorne")
+                            LOG_INFO("playerbots.companion",
+                                "[BrumecorneAudit] trainer.budget spell={} price={} money={} reserve={}",
+                                spell.SpellId, spell.MoneyCost, bot->GetMoney(), state.moneyFloor);
+                        state.trainerBudgetBlocked = true;
+                        continue;
+                    }
                     double score = bot->GetDistance(source.position) + spell.MoneyCost / 100.0;
-                    if (!bot->HasSkill(profession) ||
+                    if (classTrainer)
+                        score -= 2 * SearchRadius;
+                    else if (!bot->HasSkill(profession) ||
                         bot->GetSkillValue(profession) == bot->GetMaxSkillValue(profession))
                         score -= SearchRadius;
                     if (score < best)
@@ -456,35 +517,117 @@ namespace
                     }
                 }
             }
+            state.trainerRetryPending = inaccessible;
+            if (!found && (inaccessible || state.trainerBudgetBlocked))
+            {
+                state.events.RescheduleEvent(RetryTraining, Milliseconds(300000));
+                if (inaccessible)
+                {
+                    for (uint32 spawn : state.nearbyCreatures)
+                        state.rejectedSources.erase((uint64(SourceKind::Trainer) << 56) | spawn);
+                }
+            }
             if (found)
             {
                 UseSource(selected);
                 SetObjective(botAI, "Apprentissage " + std::to_string(selected.spell) + " : maitre " +
                              std::to_string(selected.entry));
+                if (bot->GetName() == "Brumecorne")
+                    LOG_INFO("playerbots.companion", "[BrumecorneAudit] trainer.select entry={} spawn={} spell={}",
+                        selected.entry, selected.spawn, selected.spell);
             }
             return found;
+        }
+
+        void AuditTrainer(char const* status)
+        {
+            if (bot->GetName() != "Brumecorne" || state.trainerStatus == status)
+                return;
+            state.trainerStatus = status;
+            auto const& source = state.source;
+            LOG_INFO("playerbots.companion",
+                "[BrumecorneAudit] trainer.step status={} entry={} spawn={} spell={} map={} x={} y={} z={} distance={}",
+                status, source.entry, source.spawn, source.spell, bot->GetMapId(), bot->GetPositionX(),
+                bot->GetPositionY(), bot->GetPositionZ(), bot->GetExactDist(source.position));
         }
 
         bool VisitTrainer()
         {
             auto const& source = state.source;
+            float const distance = bot->GetExactDist(source.position);
+            if (distance + 4.0f < state.bestTrainerDistance)
+            {
+                state.bestTrainerDistance = distance;
+                state.events.RescheduleEvent(SourceExpired, Milliseconds(60000));
+            }
+
             Creature* npc = ObjectAccessor::GetSpawnedCreatureByDBGUID(bot->GetMapId(), source.spawn);
-            if (!npc || !bot->GetNPCIfCanInteractWith(npc->GetGUID(), UNIT_NPC_FLAG_TRAINER))
-                return Approach(npc);
+            if (!npc || distance > INTERACTION_DISTANCE + 1.0f)
+            {
+                char const* routeStatus = nullptr;
+                bool const moving = Approach(npc, &routeStatus);
+                AuditTrainer(!npc && distance < 15.0f ? "npc_not_loaded" :
+                    moving || bot->isMoving() ? "en_route" : routeStatus ? routeStatus : "no_movement_accepted");
+                return moving;
+            }
+            if (!bot->GetNPCIfCanInteractWith(npc->GetGUID(), UNIT_NPC_FLAG_TRAINER) || !bot->IsWithinLOSInMap(npc))
+            {
+                bool const moving = Approach(npc);
+                AuditTrainer(!(npc->GetPhaseMask() & bot->GetPhaseMask()) ? "npc_phase_mismatch" :
+                    !bot->IsWithinLOSInMap(npc) ? "npc_line_of_sight" :
+                    !npc->IsAlive() ? "npc_dead" :
+                    npc->GetReactionTo(bot) <= REP_UNFRIENDLY ? "npc_unfriendly" :
+                    !npc->IsWithinDistInMap(bot, INTERACTION_DISTANCE) ? "npc_out_of_range" : "interaction_refused");
+                return moving;
+            }
+            AuditTrainer("interaction_ready");
             auto* trainer = sObjectMgr->GetTrainer(npc->GetEntry());
             auto const* lesson = trainer ? trainer->GetSpell(source.spell) : nullptr;
-            if (lesson && trainer->CanTeachSpell(bot, lesson) &&
-                uint64(lesson->MoneyCost) + state.moneyFloor <= bot->GetMoney())
+            uint32 const price =
+                lesson ? uint32(lesson->MoneyCost * bot->GetReputationPriceDiscount(npc)) : 0;
+            if (!lesson || !trainer->IsTrainerValidForPlayer(bot))
+                AuditTrainer("lesson_missing_or_wrong_trainer");
+            else if (!trainer->CanTeachSpell(bot, lesson))
+                AuditTrainer(bot->HasSpell(source.spell) ? "already_known" : "lesson_no_longer_eligible");
+            else if (uint64(price) + state.moneyFloor > bot->GetMoney())
+                AuditTrainer("insufficient_budget_at_trainer");
+            else
             {
                 bot->StopMoving();
+                uint32 const before = bot->GetMoney();
                 trainer->TeachSpell(npc, bot, source.spell);
-                SetObjective(botAI, "Apprentissage demande au maitre : " + std::to_string(source.spell));
-                state.sourceCache.clear();
-                state.rejectedRecipes.clear();
+                bool learned = bot->HasSpell(source.spell);
+                if (lesson->IsCastable())
+                {
+                    bool teachesSpell = false;
+                    bool knowsAll = true;
+                    for (auto const& effect : sSpellMgr->AssertSpellInfo(source.spell)->GetEffects())
+                    {
+                        if (!effect.IsEffect(SPELL_EFFECT_LEARN_SPELL))
+                            continue;
+                        teachesSpell = true;
+                        knowsAll = knowsAll && bot->HasSpell(effect.TriggerSpell);
+                    }
+                    learned = learned || (teachesSpell && knowsAll);
+                }
+                if (bot->GetName() == "Brumecorne")
+                    LOG_INFO("playerbots.companion",
+                        "[BrumecorneAudit] trainer.visit entry={} spell={} learned={} price={} paid={} money_before={}",
+                        source.entry, source.spell, learned, price,
+                        before > bot->GetMoney() ? before - bot->GetMoney() : 0, before);
+                if (learned)
+                {
+                    SetObjective(botAI, "Apprentissage confirme : " + std::to_string(source.spell));
+                    state.sourceCache.clear();
+                    state.rejectedRecipes.clear();
+                }
+                else
+                    state.rejectedSources.insert(source.Key());
                 state.trainingDue = true;
             }
             state.hasSource = false;
             state.events.CancelEvent(SourceExpired);
+            state.events.CancelEvent(MissingSpawn);
             return true;
         }
 
@@ -607,12 +750,14 @@ namespace
             return selected;
         }
 
-        bool Approach(WorldObject* object)
+        bool Approach(WorldObject* object, char const** routeStatus = nullptr)
         {
             if (object && object->GetPhaseMask() & bot->GetPhaseMask())
             {
                 state.events.CancelEvent(MissingSpawn);
-                return MoveWorldObjectTo(object->GetGUID(), INTERACTION_DISTANCE - 1);
+                if (!routeStatus || bot->GetExactDist(object) <= 40.0f)
+                    return MoveWorldObjectTo(object->GetGUID(), INTERACTION_DISTANCE - 1);
+                return MoveFarTo(state.source.position, false, routeStatus);
             }
             if (bot->GetDistance(state.source.position) < 15.0f)
             {
@@ -620,7 +765,7 @@ namespace
                     state.events.ScheduleEvent(MissingSpawn, Milliseconds(30000));
                 return false;
             }
-            return MoveFarTo(state.source.position);
+            return MoveFarTo(state.source.position, state.source.kind != SourceKind::Trainer, routeStatus);
         }
 
         bool WorkSource()
@@ -852,12 +997,17 @@ bool IsSelfbotPrimaryProfession(uint32 skill)
 
 void UpdateSelfbotProfessions(PlayerbotAI* ai, uint32 elapsed)
 {
-    if (ai->selfbotCycle.phase != 1)
-        return;
     auto& stored = ai->selfbotCycle.professions;
-    if (!stored)
+    if (!stored && ai->selfbotCycle.phase != 1)
+        return;
+    if (!stored || (ai->selfbotCycle.phase != 1 && stored->map != ai->GetBot()->GetMapId()))
         stored = std::make_shared<SelfbotProfessionState>(ai->GetBot());
     auto& state = *stored;
+    Player* bot = ai->GetBot();
+    if (IsSelfbotVisitingTrainer(ai) && (!bot->IsAlive() || bot->IsInCombat() || bot->IsInFlight() ||
+        bot->IsNonMeleeSpellCast(false) || !ai->CanMove()))
+        return;
+
     state.events.Update(elapsed);
     while (uint32 event = state.events.ExecuteEvent())
     {
@@ -868,6 +1018,17 @@ void UpdateSelfbotProfessions(PlayerbotAI* ai, uint32 elapsed)
         else if ((event == SourceExpired || event == MissingSpawn) && state.hasSource)
         {
             state.rejectedSources.insert(state.source.Key());
+            if (state.source.kind == SourceKind::Trainer)
+            {
+                state.trainingDue = false;
+                state.events.RescheduleEvent(RetryTraining, Milliseconds(300000));
+                if (bot->GetName() == "Brumecorne")
+                    LOG_INFO("playerbots.companion",
+                        "[BrumecorneAudit] trainer.defer entry={} spawn={} reason={} last_step={} x={} y={} z={} distance={}",
+                        state.source.entry, state.source.spawn, event == MissingSpawn ? "missing_npc" : "no_progress",
+                        state.trainerStatus, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
+                        bot->GetExactDist(state.source.position));
+            }
             state.hasSource = false;
             state.events.CancelEvent(SourceExpired);
             state.events.CancelEvent(MissingSpawn);
@@ -875,6 +1036,20 @@ void UpdateSelfbotProfessions(PlayerbotAI* ai, uint32 elapsed)
             SetObjective(ai, "Source inaccessible ou sans progres; recherche d'une autre source.");
         }
     }
+}
+
+bool ExecuteSelfbotTraining(PlayerbotAI* ai, bool* completed)
+{
+    auto& stored = ai->selfbotCycle.professions;
+    if (!stored)
+        stored = std::make_shared<SelfbotProfessionState>(ai->GetBot());
+    return ProfessionAction(ai).ExecuteTraining(completed);
+}
+
+bool IsSelfbotVisitingTrainer(PlayerbotAI* ai)
+{
+    auto const& stored = ai->selfbotCycle.professions;
+    return stored && stored->hasSource && stored->source.kind == SourceKind::Trainer;
 }
 
 bool ExecuteSelfbotProfessions(PlayerbotAI* ai)

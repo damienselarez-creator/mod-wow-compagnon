@@ -6,6 +6,8 @@
 
 #include "LootTriggers.h"
 #include "LootObjectStack.h"
+#include "PlayerbotAIConfig.h"
+#include "QuestCorpseLoot.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
 
@@ -22,6 +24,10 @@ bool LootAvailableTrigger::IsActive()
     }
     else
     {
+        LootObject const next = AI_VALUE(LootObjectStack*, "available loot")->GetLoot(sPlayerbotAIConfig.lootDistance);
+        if (next.guid.IsCreature() && FindNeededQuestCorpseItem(bot, botAI->GetCreature(next.guid)))
+            return true;
+
         distanceCheck = ServerFacade::instance().IsDistanceLessOrEqualThan(AI_VALUE2(float, "distance", "loot target"),
                                                                  INTERACTION_DISTANCE - 2.0f);
     }
@@ -41,7 +47,9 @@ bool LootAvailableTrigger::IsActive()
 bool FarFromCurrentLootTrigger::IsActive()
 {
     LootObject loot = AI_VALUE(LootObject, "loot target");
-    if (!loot.IsLootPossible(bot))
+    bool const approachQuestCorpse = !botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT) &&
+        loot.guid.IsCreature() && FindNeededQuestCorpseItem(bot, botAI->GetCreature(loot.guid));
+    if (!loot.IsLootPossible(bot, !approachQuestCorpse))
         return false;
 
     return AI_VALUE2(float, "distance", "loot target") >= INTERACTION_DISTANCE - 2.0f;

@@ -52,6 +52,7 @@ std::string PBC_SubstituteQuestVars(const std::string& tmpl,
 // Common guard checks for quest events.
 // Returns true if the event should proceed (module enabled, player valid,
 // player is group leader, and at least one real player is in the group).
+bool PBC_IsQuestNarrationExcluded(Player const& player);
 bool PBC_QuestEventGuard(Player* player);
 
 // Validate that a quest has enough meaningful data to warrant an LLM event.

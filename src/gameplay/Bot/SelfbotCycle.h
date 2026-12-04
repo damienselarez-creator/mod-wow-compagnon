@@ -35,6 +35,9 @@ struct SelfbotCycle
     uint64_t progress = 0;
     uint32_t profession1 = 0;
     uint32_t profession2 = 0;
+    uint32_t activeQuest = 0;
+    uint32_t trainedLevel = 0;
+    uint32_t observedLevel = 0;
     std::shared_ptr<SelfbotProfessionState> professions;
     std::shared_ptr<SelfbotInventoryState> inventory;
     std::shared_ptr<SelfbotQuestSurveyState> surveyRuntime;
@@ -46,13 +49,15 @@ struct SelfbotCycle
         uint32_t version = 0;
         SelfbotCycle candidate;
         if (!(input >> version >> candidate.enabled >> candidate.phase >> candidate.duration >>
-              candidate.remaining >> candidate.crafts) || (version < 1 || version > 3) || candidate.phase > 2 ||
+              candidate.remaining >> candidate.crafts) || (version < 1 || version > 4) || candidate.phase > 2 ||
             (candidate.duration != 7200000 && candidate.duration != 14400000) ||
             candidate.remaining > candidate.duration || candidate.crafts > (version == 1 ? 20u : 200u))
             return false;
         if (version >= 2 && !(input >> candidate.profession1 >> candidate.profession2))
             return false;
-        if (version == 3 && !candidate.surveyProgress.Read(input))
+        if (version >= 4 && !(input >> candidate.activeQuest >> candidate.trainedLevel))
+            return false;
+        if (version >= 3 && !candidate.surveyProgress.Read(input))
             return false;
         candidate.loaded = true;
         *this = candidate;
@@ -61,8 +66,9 @@ struct SelfbotCycle
 
     void Write(std::ostream& output) const
     {
-        output << 3 << ' ' << enabled << ' ' << phase << ' ' << duration << ' '
-               << remaining << ' ' << crafts << ' ' << profession1 << ' ' << profession2 << '\n';
+        output << 4 << ' ' << enabled << ' ' << phase << ' ' << duration << ' '
+               << remaining << ' ' << crafts << ' ' << profession1 << ' ' << profession2 << ' '
+               << activeQuest << ' ' << trainedLevel << '\n';
         surveyProgress.Write(output);
     }
 

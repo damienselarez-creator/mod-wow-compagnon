@@ -355,3 +355,7 @@ PBC.VocationsFile = ""
 # from ArchetypesPath and VocationsFile respectively. No corpus chunks required.
 # PBC.PersonalityCatalog = "/absolute/path/knowledge/personality-traits.json"
 # PBC.PersonalityFile = "/absolute/path/private/companion-personalities.json"
+
+# Comma-separated character names excluded from automatic quest narration.
+# The quest summary and reactions for events initiated by these characters are skipped.
+PBC.QuestNarrationExcludedCharacters = ""

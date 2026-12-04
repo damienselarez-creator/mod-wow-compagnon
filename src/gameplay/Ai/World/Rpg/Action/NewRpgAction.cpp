@@ -4,13 +4,20 @@
  * or (at your option) any later version.
  */
 
+#include "CompanionLearningRoute.h"
 #include "NewRpgAction.h"
 #include "AreaDefines.h"
 #include "BroadcastHelper.h"
+#include "CellImpl.h"
 #include "ChatHelper.h"
+#include "ConditionMgr.h"
 #include "DBCStores.h"
 #include "GossipDef.h"
+#include "GridNotifiersImpl.h"
 #include "IVMapMgr.h"
+#include "Item.h"
+#include "Log.h"
+#include "Map.h"
 #include "MotionMaster.h"
 #include "MoveSpline.h"
 #include "NewRpgInfo.h"
@@ -23,17 +30,29 @@
 #include "PathGenerator.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "CompanionElevatorRoute.h"
 #include "CompanionFarming.h"
 #include "PlayerbotTextMgr.h"
 #include "QuestDef.h"
 #include "Random.h"
 #include "SharedDefines.h"
+#include "SelfbotQuestSurvey.h"
+#include "Spell.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+#include "SmartScriptMgr.h"
 #include "Timer.h"
 #include "TravelMgr.h"
 #include "WaypointMovementGenerator.h"
 #include "G3D/Vector2.h"
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
+#include <list>
+#include <optional>
+#include <string_view>
 
 void TellRpgStatusAction::WhisperStatusChange(Player* owner, std::string const& statusName)
 {
@@ -435,7 +454,14 @@ bool NewRpgWanderNpcAction::Execute(Event /*event*/)
 
 bool NewRpgDoQuestAction::Execute(Event /*event*/)
 {
-    if (SearchQuestGiverAndAcceptOrReward())
+    // A quest action can advance its waypoint before the next ground movement update.
+    if (auto* detour = GetCompanionQuestDetour(botAI))
+        if (auto const* quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data))
+            detour->FinishLeg(bot, botAI->rpgInfo.moveFarPos, quest->questId);
+
+    auto const* learning = GetCompanionLearningRoute(botAI);
+    if ((!learning || !learning->ControlsQuest(bot, botAI->selfbotCycle.activeQuest)) &&
+        SearchQuestGiverAndAcceptOrReward())
         return true;
 
     NewRpgInfo& info = botAI->rpgInfo;
@@ -445,6 +471,9 @@ bool NewRpgDoQuestAction::Execute(Event /*event*/)
     auto& data = *dataPtr;
     uint32 questId = data.questId;
     uint8 questStatus = bot->GetQuestStatus(questId);
+    if (IsSelfBot(bot) && botAI->selfbotCycle.enabled && TryUseQuestItem(data))
+        return true;
+
     switch (questStatus)
     {
         case QUEST_STATUS_INCOMPLETE:
@@ -456,6 +485,609 @@ bool NewRpgDoQuestAction::Execute(Event /*event*/)
     }
     info.ChangeToIdle();
     return true;
+}
+
+namespace
+{
+    constexpr int32 QuestCompletion = -1;
+    constexpr uint32 QuestItemSearchInterval = 350;
+    constexpr uint32 QuestItemDiagnosticInterval = 10000;
+    constexpr uint32 QuestItemCreditWait = 20000;
+    constexpr float QuestItemCreatureApproachLimit = 300.0f;
+
+    bool CoversPatrolCells(CellArea const& active, CellArea const& required)
+    {
+        return active.low_bound.x_coord <= required.low_bound.x_coord &&
+            active.low_bound.y_coord <= required.low_bound.y_coord &&
+            active.high_bound.x_coord >= required.high_bound.x_coord &&
+            active.high_bound.y_coord >= required.high_bound.y_coord;
+    }
+
+    struct QuestItemObjective
+    {
+        int32 Index;
+        uint32 Entry = 0;
+        bool GameObjectTarget = false;
+        bool ExplicitTarget = false;
+        ConditionList* Conditions = nullptr;
+    };
+
+    uint32 QuestItemProgress(QuestStatusData const& status, int32 index)
+    {
+        if (index == QuestCompletion)
+            return status.Status;
+        if (index < QUEST_OBJECTIVES_COUNT)
+            return status.CreatureOrGOCount[index];
+        return status.ItemCount[index - QUEST_OBJECTIVES_COUNT];
+    }
+
+    bool IsQuestItemTargetCondition(Condition const* condition, uint32 entry, bool gameObject)
+    {
+        return condition && !condition->NegativeCondition && !condition->ConditionTarget &&
+            condition->ConditionType == CONDITION_OBJECT_ENTRY_GUID && condition->ConditionValue2 == entry &&
+            condition->ConditionValue1 == (gameObject ? TYPEID_GAMEOBJECT : TYPEID_UNIT);
+    }
+
+    std::optional<QuestItemObjective> GetQuestItemObjective(
+        Quest const& quest, QuestStatusData const& status, SpellInfo const& spell)
+    {
+        for (SpellEffectInfo const& effect : spell.GetEffects())
+        {
+            // A cast which directly produces an outstanding turn-in item needs no target supplied by us.
+            if (effect.IsEffect(SPELL_EFFECT_CREATE_ITEM) && effect.ItemType && !spell.GetExplicitTargetMask())
+                for (uint32 index = 0; index < QUEST_ITEM_OBJECTIVES_COUNT; ++index)
+                    if (quest.RequiredItemId[index] == effect.ItemType &&
+                        status.ItemCount[index] < quest.RequiredItemCount[index])
+                        return QuestItemObjective{int32(QUEST_OBJECTIVES_COUNT + index)};
+
+            if (effect.IsEffect(SPELL_EFFECT_QUEST_COMPLETE) && effect.MiscValue > 0 &&
+                uint32(effect.MiscValue) == quest.GetQuestId() && !spell.GetExplicitTargetMask())
+                return QuestItemObjective{QuestCompletion};
+
+            Targets const target = effect.TargetA.GetTarget();
+            bool const gameObject = target == TARGET_GAMEOBJECT_NEARBY_ENTRY || target == TARGET_GAMEOBJECT_TARGET;
+            bool const creature = target == TARGET_UNIT_NEARBY_ENTRY || target == TARGET_UNIT_TARGET_ANY ||
+                target == TARGET_UNIT_TARGET_ALLY || target == TARGET_UNIT_TARGET_ENEMY;
+            bool const explicitTarget = target != TARGET_UNIT_NEARBY_ENTRY && target != TARGET_GAMEOBJECT_NEARBY_ENTRY;
+            for (int32 index = 0; index < QUEST_OBJECTIVES_COUNT; ++index)
+            {
+                int32 const objective = quest.RequiredNpcOrGo[index];
+                if (!objective || status.CreatureOrGOCount[index] >= quest.RequiredNpcOrGoCount[index])
+                    continue;
+
+                if ((effect.IsEffect(SPELL_EFFECT_KILL_CREDIT) || effect.IsEffect(SPELL_EFFECT_KILL_CREDIT2)) &&
+                    objective > 0 && effect.MiscValue == objective && !spell.GetExplicitTargetMask())
+                    return QuestItemObjective{index};
+
+                if (!effect.ImplicitTargetConditions || (objective < 0 ? !gameObject : !creature))
+                    continue;
+
+                uint32 const entry = uint32(objective < 0 ? -int64(objective) : objective);
+                if (std::ranges::any_of(*effect.ImplicitTargetConditions, [entry, gameObject](Condition const* cond)
+                    { return IsQuestItemTargetCondition(cond, entry, gameObject); }))
+                    return QuestItemObjective{index, entry, gameObject, explicitTarget,
+                        effect.ImplicitTargetConditions};
+            }
+        }
+        return std::nullopt;
+    }
+
+    SpellInfo const* GetQuestItemSpell(Item const& item)
+    {
+        // ImbueItem sends the first spell on an item through the same handler as the client.
+        for (auto const& spell : item.GetTemplate()->Spells)
+            if (spell.SpellId > 0)
+                return spell.SpellTrigger == ITEM_SPELLTRIGGER_ON_USE ?
+                    sSpellMgr->GetSpellInfo(spell.SpellId) : nullptr;
+        return nullptr;
+    }
+
+    GameObject* FindQuestItemFocus(Player* player, uint32 focusId, float searchRange)
+    {
+        GameObject* found = nullptr;
+        float best = searchRange;
+        bool inRange = false;
+        Acore::GameObjectFocusCheck canUse(player, focusId);
+        auto check = [&](GameObject* object)
+        {
+            auto const* info = object->GetGOInfo();
+            if (info->type != GAMEOBJECT_TYPE_SPELL_FOCUS || !object->isSpawned() ||
+                info->spellFocus.focusId != focusId)
+                return false;
+
+            float const distance = player->GetExactDist(object);
+            bool const usable = canUse(object);
+            if ((inRange && !usable) || (usable == inRange && distance >= best))
+                return false;
+
+            best = distance;
+            inRange = usable;
+            return true;
+        };
+        Acore::GameObjectLastSearcher<decltype(check)> searcher(player, found, check);
+        Cell::VisitObjects(player, searcher, searchRange);
+        return found;
+    }
+
+    struct QuestItemTarget
+    {
+        WorldObject* Object = nullptr;
+        bool InRange = false;
+        char const* Reason = "target_missing";
+        uint32 NativeResult = 0;
+        WorldObject* Observed = nullptr;
+    };
+
+    QuestItemTarget FindQuestItemTarget(Player* player, QuestItemObjective const& objective, SpellInfo const& spell,
+        float spellRange, float searchRange, ObjectGuid::LowType knownCreatureSpawn)
+    {
+        QuestItemTarget result;
+        Acore::WorldObjectSpellNearbyTargetCheck inRange(
+            spellRange, player, &spell, TARGET_CHECK_ENTRY, objective.Conditions);
+        auto consider = [&](WorldObject* candidate)
+        {
+            if (!candidate || !candidate->IsInWorld() || candidate->GetEntry() != objective.Entry)
+                return;
+            if (objective.GameObjectTarget)
+            {
+                GameObject* object = candidate->ToGameObject();
+                if (!object || !object->isSpawned())
+                    return;
+            }
+            else
+            {
+                Creature* creature = candidate->ToCreature();
+                if (!creature || !creature->IsAlive())
+                    return;
+            }
+
+            if (!result.Observed || player->GetExactDist(candidate) < player->GetExactDist(result.Observed))
+                result.Observed = candidate;
+
+            if (!candidate->InSamePhase(player) || !candidate->IsInMap(player))
+            {
+                if (!result.Object)
+                    result.Reason = "target_phase_or_map_rejected";
+                return;
+            }
+
+            if (!objective.ExplicitTarget && inRange(candidate))
+            {
+                result = {candidate, true, "target_ready", 0, candidate};
+                return;
+            }
+
+            if (result.InRange)
+                return;
+            SpellCastResult const castResult = spell.CheckTarget(player, candidate, !objective.ExplicitTarget);
+            if (castResult != SPELL_CAST_OK)
+            {
+                if (!result.Object)
+                {
+                    result.Reason = "native_target_rejected";
+                    result.NativeResult = uint32(castResult);
+                }
+                return;
+            }
+
+            if (!sConditionMgr->IsObjectMeetToConditions(candidate, player, *objective.Conditions))
+            {
+                if (!result.Object)
+                    result.Reason = "target_conditions_rejected";
+                return;
+            }
+
+            float const distance = player->GetExactDist(candidate);
+            float const approachLimit = objective.GameObjectTarget ? searchRange : QuestItemCreatureApproachLimit;
+            if (distance > approachLimit || (result.Object && distance >= player->GetExactDist(result.Object)))
+                return;
+
+            bool const canCast = objective.ExplicitTarget && candidate->IsWithinDistInMap(player, spellRange);
+            char const* reason = "target_out_of_range";
+            if (!objective.ExplicitTarget &&
+                candidate->GetDistance2d(player->GetPositionX(), player->GetPositionY()) < spellRange)
+                reason = "native_nearby_rejected";
+            result = {candidate, canCast, reason, 0, candidate};
+        };
+
+        player->DoForAllVisibleWorldObjects(consider);
+        if (!result.InRange)
+        {
+            uint32 const container = objective.GameObjectTarget ? GRID_MAP_TYPE_MASK_GAMEOBJECT :
+                GRID_MAP_TYPE_MASK_CREATURE;
+            Acore::WorldObjectWorker<decltype(consider)> searcher(player, consider, container);
+            Cell::VisitObjects(player, searcher, searchRange);
+        }
+        if (!result.InRange && knownCreatureSpawn && !objective.GameObjectTarget)
+        {
+            auto const spawns = player->GetMap()->GetCreatureBySpawnIdStore().equal_range(knownCreatureSpawn);
+            for (auto spawn = spawns.first; spawn != spawns.second; ++spawn)
+                consider(spawn->second);
+        }
+        return result;
+    }
+
+}
+
+bool NewRpgDoQuestAction::SearchQuestItemPatrol(uint32 entry, float searchRange, Creature const* tracked)
+{
+    constexpr uint32 maxPatrolLegs = 16;
+    constexpr uint32 patrolSearchTime = 150000;
+    constexpr uint32 patrolMoveInterval = 2000;
+    constexpr float patrolLegLength = 42.0f;
+
+    if (_itemPatrol.Entry != entry || _itemPatrol.Map != bot->GetMapId() || (tracked && !_itemPatrol.WaitForPass))
+    {
+        _itemPatrol = {};
+        _itemPatrol.Entry = entry;
+        _itemPatrol.Map = bot->GetMapId();
+        _itemPatrol.WaitForPass = tracked != nullptr;
+    }
+
+    if (_itemPatrol.NoRepeatingPath)
+        return false;
+
+    if (!_itemPatrol.Path)
+    {
+        // The last measured distance is a lower bound after subtracting the distance moved since that scan.
+        bool const retrying = _itemPatrol.LastLookupAt != 0;
+        constexpr float distanceTolerance = 0.01f;
+        if (retrying && (GetMSTimeDiffToNow(_itemPatrol.LastLookupAt) < patrolMoveInterval ||
+            bot->GetExactDist(_itemPatrol.LastLookupPosition) + searchRange + distanceTolerance <=
+                _itemPatrol.WaypointDistanceAtLookup))
+            return false;
+
+        CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry);
+        if (!creature || creature->AIName != "SmartAI")
+        {
+            _itemPatrol.NoRepeatingPath = true;
+            return false;
+        }
+
+        auto const scripts = SmartAIMgr::instance()->GetScript(int32(entry), SMART_SCRIPT_TYPE_CREATURE);
+        float closestDistance = std::numeric_limits<float>::max();
+        uint32 closestPath = 0;
+        uint32 closestWaypoint = 0;
+        for (SmartScriptHolder const& script : scripts)
+        {
+            if (script.GetActionType() != SMART_ACTION_ESCORT_START || script.GetEventType() != SMART_EVENT_RESET ||
+                !script.action.wpStart.repeat)
+                continue;
+            auto const* path = sSmartWaypointMgr->GetPath(script.action.wpStart.pathID);
+            if (!path || path->Nodes.size() < 2 || path->Nodes.size() > 256)
+                continue;
+            for (uint32 index = 0; index < path->Nodes.size(); ++index)
+            {
+                WaypointNode const& point = path->Nodes[index];
+                float const distance = bot->GetExactDist(point.X, point.Y, point.Z);
+                if (distance < closestDistance)
+                {
+                    closestDistance = distance;
+                    closestPath = path->Id ? path->Id : script.action.wpStart.pathID;
+                    closestWaypoint = index;
+                }
+            }
+        }
+
+        if (!closestPath)
+        {
+            _itemPatrol.NoRepeatingPath = true;
+            return false;
+        }
+        if (closestDistance >= searchRange)
+        {
+            _itemPatrol.LastLookupAt = _itemCheckAt;
+            _itemPatrol.LastLookupPosition = bot->GetPosition();
+            _itemPatrol.WaypointDistanceAtLookup = closestDistance;
+            if (!retrying)
+                LOG_INFO("playerbots.companion", "[QuestItem] patrol_outside_range bot={} quest={} target={} "
+                    "distance={} range={}", bot->GetName(), _itemQuest, entry, closestDistance, searchRange);
+            return false;
+        }
+
+        _itemPatrol.Path = closestPath;
+        _itemPatrol.Next = closestWaypoint;
+        _itemPatrol.StartedAt = _itemCheckAt;
+        if (retrying)
+            LOG_INFO("playerbots.companion", "[QuestItem] patrol_acquired bot={} quest={} target={} path={} "
+                "distance={} range={}", bot->GetName(), _itemQuest, entry, closestPath, closestDistance, searchRange);
+    }
+
+    auto const* path = sSmartWaypointMgr->GetPath(_itemPatrol.Path);
+    if (!path || path->Nodes.size() < 2 || _itemPatrol.Next >= path->Nodes.size() ||
+        GetMSTimeDiffToNow(_itemPatrol.StartedAt) >= patrolSearchTime)
+        return false;
+
+    if (_itemPatrol.WaitForPass && tracked)
+    {
+        float const activation = bot->GetGridActivationRange();
+        auto const targetCell = Acore::ComputeCellCoord(tracked->GetPositionX(), tracked->GetPositionY()).normalize();
+        CellArea const playerArea = Cell::CalculateCellArea(bot->GetPositionX(), bot->GetPositionY(), activation);
+        CellArea patrolArea(targetCell, targetCell);
+        if (!CoversPatrolCells(playerArea, patrolArea))
+        {
+            if (_itemPatrol.HasInterception && bot->isMoving())
+                bot->StopMoving();
+            _itemPatrol.HasInterception = false;
+            return false;
+        }
+
+        if (!_itemPatrol.HasInterception &&
+            (!_itemPatrol.PlanAt || GetMSTimeDiffToNow(_itemPatrol.PlanAt) >= patrolMoveInterval))
+        {
+            _itemPatrol.PlanAt = _itemCheckAt;
+            auto const& nodes = path->Nodes;
+            auto const nearestToTarget = std::ranges::min_element(nodes, {}, [tracked](WaypointNode const& point)
+            {
+                return tracked->GetExactDist(point.X, point.Y, point.Z);
+            });
+            uint32 const size = nodes.size();
+            uint32 index = std::distance(nodes.begin(), nearestToTarget);
+            float travelled = tracked->GetExactDist(nearestToTarget->X, nearestToTarget->Y, nearestToTarget->Z);
+            float const targetSpeed = std::max(1.0f, tracked->GetSpeed(MOVE_RUN));
+            float const botSpeed = std::max(1.0f, bot->GetSpeed(MOVE_RUN));
+            for (uint32 step = 0; step < size; ++step)
+            {
+                auto const& from = nodes[index];
+                index = (index + 1) % size;
+                auto const& to = nodes[index];
+                travelled += G3D::Vector3(to.X - from.X, to.Y - from.Y, to.Z - from.Z).length();
+                CellCoord const cell = Acore::ComputeCellCoord(to.X, to.Y).normalize();
+                patrolArea.low_bound.x_coord = std::min(patrolArea.low_bound.x_coord, cell.x_coord);
+                patrolArea.low_bound.y_coord = std::min(patrolArea.low_bound.y_coord, cell.y_coord);
+                patrolArea.high_bound.x_coord = std::max(patrolArea.high_bound.x_coord, cell.x_coord);
+                patrolArea.high_bound.y_coord = std::max(patrolArea.high_bound.y_coord, cell.y_coord);
+
+                // Allow time to reach casting distance and keep the approaching creature ticking.
+                float const direct = bot->GetExactDist(to.X, to.Y, to.Z);
+                float const arrival = std::max(0.0f, direct - 15.0f) * 1.35f / botSpeed + 5.0f;
+                if (direct > searchRange * 2.0f || arrival >= travelled / targetSpeed)
+                    continue;
+                if (!CoversPatrolCells(Cell::CalculateCellArea(to.X, to.Y, activation), patrolArea))
+                    continue;
+
+                _itemPatrol.Next = index;
+                _itemPatrol.HasInterception = true;
+                break;
+            }
+        }
+    }
+    if (_itemPatrol.WaitForPass && !_itemPatrol.HasInterception)
+        return false;
+
+    auto const& next = path->Nodes[_itemPatrol.Next];
+    if (_itemPatrol.WaitForPass && bot->GetExactDist(next.X, next.Y, next.Z) < 6.0f)
+    {
+        if (bot->isMoving())
+            bot->StopMoving();
+        return true;
+    }
+    if (!_itemPatrol.WaitForPass && (!_itemPatrol.Legs || bot->GetExactDist(next.X, next.Y, next.Z) < 6.0f))
+    {
+        uint32 const size = path->Nodes.size();
+        if (_itemPatrol.Legs >= maxPatrolLegs || _itemPatrol.Segments >= size)
+            return false;
+
+        float length = 0.0f;
+        for (; _itemPatrol.Segments < size && length < patrolLegLength; ++_itemPatrol.Segments)
+        {
+            auto const& from = path->Nodes[_itemPatrol.Next];
+            _itemPatrol.Next = (_itemPatrol.Next + 1) % size;
+            auto const& to = path->Nodes[_itemPatrol.Next];
+            length += G3D::Vector3(to.X - from.X, to.Y - from.Y, to.Z - from.Z).length();
+        }
+        ++_itemPatrol.Legs;
+    }
+
+    if (bot->isMoving() || (_itemPatrol.LastMove && GetMSTimeDiffToNow(_itemPatrol.LastMove) < patrolMoveInterval))
+        return true;
+    _itemPatrol.LastMove = _itemCheckAt;
+
+    auto const& goal = path->Nodes[_itemPatrol.Next];
+    WorldPosition const destination(bot->GetMapId(), goal.X, goal.Y, goal.Z);
+    return MoveFarTo(destination, false);
+}
+
+bool NewRpgDoQuestAction::TryUseQuestItem(NewRpgInfo::DoQuest const& data)
+{
+    if (_itemQuest != data.questId)
+    {
+        _itemQuest = data.questId;
+        _itemCheckAt = 0;
+        _itemDiagnosticAt = 0;
+        _itemWorking = false;
+        _pendingItem = {};
+        _itemPatrol = {};
+        _itemCreatureSpawn = 0;
+    }
+
+    auto const questStatus = bot->getQuestStatusMap().find(data.questId);
+    if (!data.quest || questStatus == bot->getQuestStatusMap().end())
+        return false;
+    QuestStatusData const& status = questStatus->second;
+
+    if (_pendingItem.Spell)
+    {
+        uint32 const progress = QuestItemProgress(status, _pendingItem.Objective);
+        if (status.Status == QUEST_STATUS_COMPLETE || progress > _pendingItem.Progress)
+        {
+            LOG_INFO("playerbots.companion", "[QuestItem] confirmed bot={} quest={} item={} spell={} progress={}",
+                bot->GetName(), data.questId, _pendingItem.Item, _pendingItem.Spell, progress);
+        }
+        else if (GetMSTimeDiffToNow(_pendingItem.StartedAt) < _pendingItem.Wait)
+            return true;
+        else
+        {
+            LOG_INFO("playerbots.companion", "[QuestItem] no_progress bot={} quest={} item={} spell={}",
+                bot->GetName(), data.questId, _pendingItem.Item, _pendingItem.Spell);
+        }
+        _pendingItem = {};
+    }
+
+    auto const* elevator = GetCompanionElevatorRoute(botAI);
+    if (status.Status != QUEST_STATUS_INCOMPLETE || !bot->IsAlive() || bot->IsInCombat() || bot->IsInFlight() ||
+        bot->IsNonMeleeSpellCast(false) || bot->GetLootGUID() || bot->GetVehicle() || bot->GetTransport() ||
+        bot->IsFlying() || bot->IsFalling() || !botAI->CanMove() || (elevator && elevator->OwnsTransport()))
+        return false;
+
+    if (_itemCheckAt && GetMSTimeDiffToNow(_itemCheckAt) < QuestItemSearchInterval)
+        return _itemWorking;
+    _itemCheckAt = getMSTime();
+    _itemWorking = false;
+
+    Quest const& quest = *data.quest;
+    std::array<uint32, QUEST_SOURCE_ITEM_IDS_COUNT + 1> sourceItems{};
+    sourceItems.front() = quest.GetSrcItemId();
+    std::ranges::copy(quest.ItemDrop, sourceItems.begin() + 1);
+    float const searchRange = std::min(bot->GetVisibilityRange(), 120.0f);
+    for (uint32 entry : sourceItems)
+    {
+        Item* item = entry ? bot->GetItemByEntry(entry) : nullptr;
+        if (!item || bot->CanUseItem(item) != EQUIP_ERR_OK)
+            continue;
+        SpellInfo const* spell = GetQuestItemSpell(*item);
+        if (!spell)
+            continue;
+        auto audit = [&](char const* reason, uint32 expected = 0, float range = 0.0f, uint32 detail = 0,
+                         WorldObject const* observed = nullptr)
+        {
+            if (_itemDiagnosticAt && GetMSTimeDiffToNow(_itemDiagnosticAt) < QuestItemDiagnosticInterval)
+                return;
+            _itemDiagnosticAt = _itemCheckAt;
+
+            float const distance = observed ? bot->GetExactDist(observed) : 0.0f;
+            float const distance2d = observed ?
+                observed->GetDistance2d(bot->GetPositionX(), bot->GetPositionY()) : 0.0f;
+            auto const* creature = observed ? observed->ToCreature() : nullptr;
+            LOG_INFO("playerbots.companion",
+                "[QuestItem] waiting bot={} quest={} item={} spell={} reason={} expected={} range={} detail={} "
+                "target={} spawn={} target_at=({},{},{}) bot_at=({},{},{}) distance={} distance2d={}",
+                bot->GetName(), data.questId, entry, spell->Id, reason, expected, range, detail,
+                (observed ? observed->GetGUID() : ObjectGuid::Empty).ToString(),
+                creature ? creature->GetSpawnId() : 0, observed ? observed->GetPositionX() : 0.0f,
+                observed ? observed->GetPositionY() : 0.0f, observed ? observed->GetPositionZ() : 0.0f,
+                bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), distance, distance2d);
+        };
+
+        auto const objective = GetQuestItemObjective(quest, status, *spell);
+        if (!objective)
+        {
+            auto const& effect = spell->GetEffects().front();
+            uint32 const conditions = effect.ImplicitTargetConditions ? effect.ImplicitTargetConditions->size() : 0;
+            audit("objective_unmatched", uint32(effect.TargetA.GetTarget()), 0.0f, conditions);
+            continue;
+        }
+
+        WorldObject* target = nullptr;
+        GameObject* focus = nullptr;
+        if (spell->RequiresSpellFocus)
+        {
+            focus = FindQuestItemFocus(bot, spell->RequiresSpellFocus, searchRange);
+            if (!focus)
+            {
+                audit("focus_missing", spell->RequiresSpellFocus, searchRange);
+                continue;
+            }
+            if (!Acore::GameObjectFocusCheck(bot, spell->RequiresSpellFocus)(focus))
+            {
+                audit("focus_out_of_range", spell->RequiresSpellFocus, focus->GetGOInfo()->spellFocus.dist, 0, focus);
+                float const approach = std::max(0.5f, focus->GetGOInfo()->spellFocus.dist - 2.0f);
+                _itemWorking = bot->isMoving() || MoveNear(focus, approach) ||
+                    MoveWorldObjectTo(focus->GetGUID(), approach);
+                return _itemWorking;
+            }
+        }
+
+        if (objective->Entry)
+        {
+            float const spellRange = spell->GetMaxRange(spell->IsPositive(), bot);
+            if (spellRange <= 0.0f)
+            {
+                audit("target_range_missing", objective->Entry);
+                continue;
+            }
+            auto const found = FindQuestItemTarget(bot, *objective, *spell,
+                spellRange, std::max(searchRange, spellRange), _itemCreatureSpawn);
+            target = found.Object;
+            WorldObject const* observed = target ? target : found.Observed;
+            if (Creature const* creature = observed ? observed->ToCreature() : nullptr;
+                creature && creature->GetSpawnId() && creature->InSamePhase(bot) && creature->IsInMap(bot))
+                _itemCreatureSpawn = creature->GetSpawnId();
+
+            if (!target)
+            {
+                if (!objective->GameObjectTarget && std::string_view(found.Reason) == "target_missing" &&
+                    SearchQuestItemPatrol(objective->Entry, searchRange))
+                {
+                    _itemWorking = true;
+                    audit(_itemPatrol.WaitForPass ? "patrol_wait" : "patrol_search",
+                        objective->Entry, searchRange,
+                        _itemPatrol.WaitForPass ? _itemPatrol.Next + 1 : _itemPatrol.Legs);
+                    return true;
+                }
+                audit(found.Reason, objective->Entry, searchRange, found.NativeResult, found.Observed);
+                continue;
+            }
+
+            if (!found.InRange || !bot->IsWithinLOSInMap(target))
+            {
+                if (!objective->GameObjectTarget && !found.InRange &&
+                    std::string_view(found.Reason) == "target_out_of_range" &&
+                    SearchQuestItemPatrol(objective->Entry, searchRange, target->ToCreature()))
+                {
+                    _itemWorking = true;
+                    char const* reason = bot->isMoving() ? "patrol_intercept" : "patrol_wait";
+                    audit(reason, objective->Entry, spellRange, _itemPatrol.Next + 1, target);
+                    return true;
+                }
+                char const* reason = found.InRange ? "target_line_of_sight" : found.Reason;
+                if (!found.InRange && _itemPatrol.WaitForPass && _itemPatrol.Path)
+                    reason = "patrol_approach";
+                audit(reason, objective->Entry, spellRange, 0, target);
+                if (std::string_view(found.Reason) == "native_nearby_rejected")
+                    continue;
+
+                float const approach = std::max(0.5f, spellRange - 4.0f);
+                if (bot->isMoving())
+                    _itemWorking = true;
+                else if (bot->GetExactDist(target) > 40.0f)
+                    _itemWorking = MoveFarTo(WorldPosition(target), false);
+                else
+                    _itemWorking = MoveNear(target, approach) || MoveWorldObjectTo(target->GetGUID(), approach);
+                return _itemWorking;
+            }
+        }
+
+        if (bot->isMoving())
+        {
+            bot->StopMoving();
+            _itemWorking = true;
+            return true;
+        }
+
+        if (bot->HasSpellCooldown(spell->Id))
+        {
+            audit("spell_cooldown");
+            continue;
+        }
+
+        uint32 const wait = objective->Entry ? QuestItemCreditWait :
+            std::max<uint32>(5000, uint32(spell->CalcCastTime()) + 3000);
+        _pendingItem = {spell->Id, entry, _itemCheckAt, wait, QuestItemProgress(status, objective->Index),
+            objective->Index};
+        _itemWorking = true;
+        LOG_INFO("playerbots.companion", "[QuestItem] requested bot={} quest={} item={} spell={} target={} focus={}",
+            bot->GetName(), data.questId, entry, spell->Id,
+            (target ? target->GetGUID() : ObjectGuid::Empty).ToString(),
+            (focus ? focus->GetGUID() : ObjectGuid::Empty).ToString());
+        if (objective->ExplicitTarget && target)
+            botAI->ImbueItem(item, objective->GameObjectTarget ? TARGET_FLAG_GAMEOBJECT : TARGET_FLAG_UNIT,
+                target->GetGUID());
+        else
+            botAI->ImbueItem(item);
+        return true;
+    }
+    return false;
 }
 
 bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
@@ -497,7 +1129,16 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
             botAI->rpgInfo.ChangeToIdle();
             return true;
         }
-        uint32 rndIdx = urand(0, poiInfo.size() - 1);
+        uint32 rndIdx = 0;
+        if (botAI->selfbotCycle.enabled && IsSelfBot(bot) && bot->GetName() == "Brumecorne")
+        {
+            for (uint32 i = 1; i < poiInfo.size(); ++i)
+                if (bot->GetDistance2d(poiInfo[i].pos.x, poiInfo[i].pos.y) <
+                    bot->GetDistance2d(poiInfo[rndIdx].pos.x, poiInfo[rndIdx].pos.y))
+                    rndIdx = i;
+        }
+        else
+            rndIdx = urand(0, poiInfo.size() - 1);
         G3D::Vector2 nearestPoi = poiInfo[rndIdx].pos;
         int32 objectiveIdx = poiInfo[rndIdx].objectiveIdx;
 
@@ -518,6 +1159,11 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
 
     if (bot->GetDistance(data.pos) > 10.0f && !data.lastReachPOI)
     {
+        if (botAI->selfbotCycle.enabled && IsSelfBot(bot) && bot->GetName() == "Brumecorne")
+        {
+            char const* routeStatus = nullptr;
+            return MoveFarTo(data.pos, false, &routeStatus);
+        }
         if (MoveFarTo(data.pos))
             return true;
         // Long-range sampler couldn't land a candidate — nudge the
@@ -557,9 +1203,14 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
             // we has reach the poi for more than 5 mins but no progession
             // may not be able to complete this quest, marked as abandoned
             /// @TODO: It may be better to make lowPriorityQuest a global set shared by all bots (or saved in db)
-            botAI->lowPriorityQuest.insert(questId);
-            botAI->rpgStatistic.questAbandoned++;
-            LOG_DEBUG("playerbots", "[New RPG] {} marked as abandoned quest {}", bot->GetName(), questId);
+            if (botAI->selfbotCycle.enabled && IsSelfBot(bot))
+                DeferSelfbotQuest(botAI, questId);
+            else
+            {
+                botAI->lowPriorityQuest.insert(questId);
+                botAI->rpgStatistic.questAbandoned++;
+                LOG_DEBUG("playerbots", "[New RPG] {} marked as abandoned quest {}", bot->GetName(), questId);
+            }
             botAI->rpgInfo.ChangeToIdle();
             return true;
         }
@@ -574,7 +1225,8 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
     // random 20yd hops that look like pacing back and forth. A small
     // ~8yd wander reads as the bot looking around while grind/loot
     // strategies do their work.
-    return MoveRandomNear(8.0f);
+    return !(botAI->selfbotCycle.enabled && IsSelfBot(bot) && bot->GetName() == "Brumecorne") &&
+        MoveRandomNear(8.0f);
 }
 
 bool NewRpgDoQuestAction::DoCompletedQuest(NewRpgInfo::DoQuest& data)
@@ -615,6 +1267,12 @@ bool NewRpgDoQuestAction::DoCompletedQuest(NewRpgInfo::DoQuest& data)
 
     if (bot->GetDistance(data.pos) > 10.0f && !data.lastReachPOI)
     {
+        if (botAI->selfbotCycle.enabled && IsSelfBot(bot) &&
+            (bot->GetName() == "Brumecorne" || CompanionLearningRoute::Enabled()))
+        {
+            char const* routeStatus = nullptr;
+            return MoveFarTo(data.pos, false, &routeStatus);
+        }
         if (MoveFarTo(data.pos))
             return true;
         return MoveRandomNear(10.0f);
@@ -632,9 +1290,14 @@ bool NewRpgDoQuestAction::DoCompletedQuest(NewRpgInfo::DoQuest& data)
     {
         // e.g. Can not reward quest to gameobjects
         /// @TODO: It may be better to make lowPriorityQuest a global set shared by all bots (or saved in db)
-        botAI->lowPriorityQuest.insert(questId);
-        botAI->rpgStatistic.questAbandoned++;
-        LOG_DEBUG("playerbots", "[New RPG] {} marked as abandoned quest {}", bot->GetName(), questId);
+        if (botAI->selfbotCycle.enabled && IsSelfBot(bot))
+            DeferSelfbotQuest(botAI, questId);
+        else
+        {
+            botAI->lowPriorityQuest.insert(questId);
+            botAI->rpgStatistic.questAbandoned++;
+            LOG_DEBUG("playerbots", "[New RPG] {} marked as abandoned quest {}", bot->GetName(), questId);
+        }
         botAI->rpgInfo.ChangeToIdle();
         return true;
     }

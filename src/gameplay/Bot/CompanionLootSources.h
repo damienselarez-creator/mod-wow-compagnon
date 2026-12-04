@@ -31,7 +31,7 @@ public:
     }
 
     bool Has(Kind kind, uint32_t entry, uint32_t item, uint16_t lootMode = 1,
-        uint8_t group = 0, uint8_t depth = 0) const
+        uint8_t group = 0, uint8_t depth = 0, bool includeQuest = false) const
     {
         if (!item || depth > MaxDepth)
             return false;
@@ -43,7 +43,7 @@ public:
 
         for (auto const& row : found->second)
         {
-            if (row.questRequired || !(row.lootMode & lootMode) || !row.maxCount ||
+            if ((!includeQuest && row.questRequired) || !(row.lootMode & lootMode) || !row.maxCount ||
                 (group && row.group != group))
                 continue;
 
@@ -53,7 +53,7 @@ public:
 
             if (row.reference)
             {
-                if (depth < MaxDepth && Has(Kind::Reference, row.reference, item, lootMode, row.group, depth + 1))
+                if (depth < MaxDepth && Has(Kind::Reference, row.reference, item, lootMode, row.group, depth + 1, includeQuest))
                     return true;
             }
             else if (row.item == item)
@@ -71,6 +71,6 @@ class CompanionLootSources
 {
 public:
     static bool Load();
-    static bool Has(CompanionLootSourceIndex::Kind kind, uint32_t entry, uint32_t item);
+    static bool Has(CompanionLootSourceIndex::Kind kind, uint32_t entry, uint32_t item, bool includeQuest = false);
 };
 #endif

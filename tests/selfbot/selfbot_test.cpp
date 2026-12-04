@@ -1,4 +1,5 @@
 #include "pbc_selfbot_policy.h"
+#include "SelfbotQuestRetry.h"
 #include <cstdlib>
 
 void Check(bool condition)
@@ -27,4 +28,27 @@ int main()
     Check(PBC_SelfbotReplyAllowed(true, true));
     Check(!PBC_SelfbotReplyAllowed(true, false));             // manual handoff / disconnect
     Check(PBC_SelfbotReplyAllowed(false, false));            // explicit non-selfbot actions preserved
+
+    SelfbotAudit::QuestRetry first;
+    SelfbotAudit::QuestRetry second;
+    Check(!first.Observe(123)); // Initial observation is a baseline.
+    Check(!second.Observe(456));
+    Check(first.Defer(123, 1000) == 300);
+    Check(first.IsDeferred(300999));
+    Check(!first.IsDeferred(301000));
+    Check(!first.Observe(123)); // A return to this quest did not advance it.
+    Check(!first.Reconsider(123));
+    Check(first.Defer(123, 301000) == 900);
+    Check(first.IsDeferred(1200999));
+    Check(!first.IsDeferred(1201000));
+    Check(first.Defer(123, 1201000) == 0);
+    Check(first.IsWaitingForChange());
+    Check(!first.Reconsider(123));
+    Check(first.IsDeferred(8 * 60 * 60 * 1000));
+    Check(!second.IsDeferred(1201000));
+    Check(first.Reconsider(124));
+    Check(!first.IsDeferred(1201000));
+    Check(first.Observe(124));
+    Check(!first.Observe(124));
+    Check(first.Defer(124, 1201000) == 300);
 }

@@ -13,6 +13,7 @@
 
 #include "Channel.h"
 #include "CheckMountStateAction.h"
+#include "CompanionElevatorRoute.h"
 #include "Config.h"
 #include "BuiltInConfig.h"
 #include "DBUpdater.h"
@@ -22,19 +23,24 @@
 #include "AllMapScript.h"
 #include "GlobalScript.h"
 #include "GuildTaskMgr.h"
+#include "LootMgr.h"
+#include "LootObjectStack.h"
 #include "PlayerScript.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotCommandScript.h"
 #include "PlayerbotGuildMgr.h"
 #include "PlayerbotSpellRepository.h"
 #include "PlayerbotWorldThreadProcessor.h"
+#include "QuestCorpseLoot.h"
 #include "RandomPlayerbotMgr.h"
 #include "ScriptMgr.h"
 #include "ServerScript.h"
 #include "SessionScript.h"
 #include "WorldScript.h"
 #include "ObjectAccessor.h"
+#include "Opcodes.h"
 #include "CompanionLevelPolicy.h"
+#include <algorithm>
 #include <shared_mutex>
 #include "cmath"
 
@@ -188,6 +194,7 @@ public:
         PLAYERHOOK_ON_BEFORE_LOGOUT,
         PLAYERHOOK_ON_AFTER_UPDATE,
         PLAYERHOOK_ON_CREATURE_KILL_CREDIT,
+        PLAYERHOOK_ON_LOOT_ITEM,
         PLAYERHOOK_ON_BEFORE_PETITION_SIGN,
         PLAYERHOOK_ON_BEFORE_CRITERIA_PROGRESS,
         PLAYERHOOK_ON_BEFORE_ACHI_COMPLETE,
@@ -243,6 +250,42 @@ public:
     void OnPlayerCreatureKillCredit(Player* player, Creature* killed) override
     {
         GuildTaskMgr::instance().CheckKillTask(player, killed);
+        PlayerbotAI* ai = GET_PLAYERBOT_AI(player);
+        if (!ai || !ai->HasStrategy("loot", BOT_STATE_NON_COMBAT))
+            return;
+
+        uint32 const item = FindNeededQuestCorpseItem(player, killed);
+        if (item && player->isAllowedToLoot(killed))
+            ai->GetAiObjectContext()->GetValue<LootObjectStack*>("available loot")->Get()->Add(killed->GetGUID());
+
+        if (item || LootTemplates_Creature.HaveQuestLootForPlayer(killed->GetCreatureTemplate()->lootid, player))
+            LOG_INFO("playerbots.companion", "[QuestCorpseLoot] kill.credit bot={} corpse={} item={} distance={}",
+                player->GetName(), killed->GetGUID().ToString(), item, player->GetDistance(killed));
+    }
+
+    void OnPlayerLootItem(Player* player, Item* item, uint32 count, ObjectGuid source) override
+    {
+        if (!source.IsCreature() || !item || !GET_PLAYERBOT_AI(player))
+            return;
+
+        uint32 const entry = item->GetEntry();
+        for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+        {
+            uint32 const questId = player->GetQuestSlotQuestId(slot);
+            QuestStatus const status = player->GetQuestStatus(questId);
+            if (status != QUEST_STATUS_INCOMPLETE && status != QUEST_STATUS_COMPLETE)
+                continue;
+
+            Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+            if (!quest || (std::ranges::find(quest->RequiredItemId, entry) == std::end(quest->RequiredItemId) &&
+                std::ranges::find(quest->ItemDrop, entry) == std::end(quest->ItemDrop)))
+                continue;
+
+            LOG_INFO("playerbots.companion",
+                "[QuestCorpseLoot] store.confirmed bot={} corpse={} item={} quest={} count={} inventory={}",
+                player->GetName(), source.ToString(), entry, questId, count, player->GetItemCount(entry));
+            break;
+        }
     }
 
     void OnPlayerBeforePetitionSign(Player* player, ObjectGuid /*petitionGuid*/, bool& alreadySignedByAccount) override
@@ -481,11 +524,15 @@ class PlayerbotsServerScript : public ServerScript
 public:
     PlayerbotsServerScript() : ServerScript("PlayerbotsServerScript", {
         SERVERHOOK_ON_PACKET_SENT,
+        SERVERHOOK_CAN_PACKET_SEND,
         SERVERHOOK_CAN_PACKET_RECEIVE
     }) {}
 
     void OnPacketSent(WorldSession* session, WorldPacket const& packet) override
     {
+        if (CaptureQuestCorpseLootResponse(session, packet))
+            return;
+
         Player* player = session->GetPlayer();
 
         if (player == nullptr)
@@ -500,12 +547,97 @@ public:
             playerbotMgr->HandleMasterOutgoingPacket(packet);
     }
 
+    bool CanPacketSend(WorldSession* session, WorldPacket const& packet) override
+    {
+        return !IsInternalQuestCorpseLootPacket(session, packet);
+    }
+
     bool CanPacketReceive(WorldSession* session, WorldPacket const& packet) override
     {
         if (Player* player = session->GetPlayer())
+        {
+            if (IsElevatorClientMovement(player, packet))
+                return false;
+
             if (PlayerbotMgr* playerbotMgr = GET_PLAYERBOT_MGR(player))
                 playerbotMgr->HandleMasterIncomingPacket(packet);
+        }
 
+        return true;
+    }
+
+private:
+    static bool IsRegularMovement(Opcodes opcode)
+    {
+        // These opcodes share WorldSession::HandleMovementOpcodes and its packed mover GUID.
+        switch (opcode)
+        {
+            case MSG_MOVE_START_FORWARD:
+            case MSG_MOVE_START_BACKWARD:
+            case MSG_MOVE_STOP:
+            case MSG_MOVE_START_STRAFE_LEFT:
+            case MSG_MOVE_START_STRAFE_RIGHT:
+            case MSG_MOVE_STOP_STRAFE:
+            case MSG_MOVE_JUMP:
+            case MSG_MOVE_START_TURN_LEFT:
+            case MSG_MOVE_START_TURN_RIGHT:
+            case MSG_MOVE_STOP_TURN:
+            case MSG_MOVE_START_PITCH_UP:
+            case MSG_MOVE_START_PITCH_DOWN:
+            case MSG_MOVE_STOP_PITCH:
+            case MSG_MOVE_SET_RUN_MODE:
+            case MSG_MOVE_SET_WALK_MODE:
+            case MSG_MOVE_FALL_LAND:
+            case MSG_MOVE_START_SWIM:
+            case MSG_MOVE_STOP_SWIM:
+            case MSG_MOVE_SET_FACING:
+            case MSG_MOVE_SET_PITCH:
+            case MSG_MOVE_HEARTBEAT:
+            case CMSG_MOVE_FALL_RESET:
+            case CMSG_MOVE_SET_FLY:
+            case MSG_MOVE_START_ASCEND:
+            case MSG_MOVE_STOP_ASCEND:
+            case CMSG_MOVE_CHNG_TRANSPORT:
+            case MSG_MOVE_START_DESCEND:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    static bool IsElevatorClientMovement(Player* player, WorldPacket const& packet)
+    {
+        auto const opcode = static_cast<Opcodes>(packet.GetOpcode());
+        if (!IsRegularMovement(opcode))
+            return false;
+
+        PlayerbotAI* ai = GET_PLAYERBOT_AI(player);
+        if (!ai || !IsSelfBot(player) || !ai->selfbotCycle.enabled || !player->IsAlive() || player->GetMapId() != 1)
+            return false;
+
+        CompanionElevatorRoute* route = GetCompanionElevatorRoute(ai);
+        using Stage = CompanionElevatorRoute::Stage;
+        if (!route || (route->stage != Stage::Board && route->stage != Stage::Ride && route->stage != Stage::Exit))
+            return false;
+
+        WorldPacket snapshot(packet);
+        ObjectGuid mover;
+        snapshot >> mover.ReadAsPacked();
+        if (mover != player->GetGUID())
+            return false;
+
+        // Ordinary client snapshots must not replace the position or transport of the server-driven mover.
+        if (route->stage == Stage::Ride && !route->reportedClientMovement)
+        {
+            uint32 flags = 0;
+            if (snapshot.rpos() + sizeof(flags) <= snapshot.size())
+                snapshot >> flags;
+
+            route->reportedClientMovement = true;
+            LOG_INFO("playerbots.companion", "[CompanionElevator] bot={} filtered_movement={} client_on_transport={} "
+                "server_transport={}", player->GetName(), GetOpcodeNameForLogging(opcode),
+                (flags & MOVEMENTFLAG_ONTRANSPORT) != 0, player->GetTransGUID().ToString());
+        }
         return true;
     }
 };

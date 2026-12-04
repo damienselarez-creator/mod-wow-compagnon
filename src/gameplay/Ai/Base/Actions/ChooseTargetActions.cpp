@@ -92,6 +92,11 @@ bool AttackAnythingAction::Execute(Event event)
     {
         if (Unit* grindTarget = GetTarget())
         {
+            if (bot->GetName() == "Brumecorne" && IsSelfBot(bot))
+                LOG_INFO("playerbots.companion",
+                    "[BrumecorneAudit] combat.engage target={} entry={} level={} playerLevel={} distance={}",
+                    grindTarget->GetGUID().ToString(), grindTarget->GetEntry(), grindTarget->GetLevel(),
+                    bot->GetLevel(), bot->GetDistance(grindTarget));
             context->GetValue<ObjectGuid>("pull target")->Set(grindTarget->GetGUID());
             bot->GetMotionMaster()->Clear();
             // bot->StopMoving();

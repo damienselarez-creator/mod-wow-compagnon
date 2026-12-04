@@ -81,6 +81,8 @@ bool CleanQuestLogAction::Execute(Event event)
             {}));
 
     uint8 botLevel = bot->GetLevel();  // Get bot's level
+    bool const autonomous = botAI->selfbotCycle.enabled && IsSelfBot(bot);
+    auto const* objective = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
 
     for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
     {
@@ -110,6 +112,15 @@ bool CleanQuestLogAction::Execute(Event event)
         // Check if the quest is trivial (grey) for the bot
         if ((botLevel - questLevel) > trivialLevel)
         {
+            QuestStatus const status = bot->GetQuestStatus(questId);
+            if (autonomous && (status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE) &&
+                (questId == botAI->selfbotCycle.activeQuest || (objective && questId == objective->questId)))
+            {
+                LOG_INFO("playerbots.companion", "[SelfbotAudit] quest.keep_active bot={} quest={} "
+                    "reason=turn_in_or_in_progress", bot->GetName(), questId);
+                continue;
+            }
+
             // Output only if "debug rpg" strategy is enabled
             if (botAI->HasStrategy("debug rpg", BotState::BOT_STATE_COMBAT))
                 botAI->TellMaster(PlayerbotTextMgr::instance().GetBotTextOrDefault(

@@ -110,6 +110,47 @@ protected:
     bool DoCompletedQuest(NewRpgInfo::DoQuest& data);
 
     const uint32 poiStayTime = 5 * 60 * 1000;
+
+private:
+    struct PendingQuestItem
+    {
+        uint32 Spell = 0;
+        uint32 Item = 0;
+        uint32 StartedAt = 0;
+        uint32 Wait = 0;
+        uint32 Progress = 0;
+        int32 Objective = 0;
+    };
+
+    struct QuestItemPatrol
+    {
+        uint32 Entry = 0;
+        uint32 Map = 0;
+        uint32 Path = 0;
+        uint32 Next = 0;
+        uint32 Legs = 0;
+        uint32 Segments = 0;
+        bool WaitForPass = false;
+        bool HasInterception = false;
+        bool NoRepeatingPath = false;
+        Position LastLookupPosition;
+        float WaypointDistanceAtLookup = 0;
+        uint32 LastLookupAt = 0;
+        uint32 PlanAt = 0;
+        uint32 StartedAt = 0;
+        uint32 LastMove = 0;
+    };
+
+    bool TryUseQuestItem(NewRpgInfo::DoQuest const& data);
+    bool SearchQuestItemPatrol(uint32 entry, float searchRange, Creature const* tracked = nullptr);
+
+    uint32 _itemQuest = 0;
+    uint32 _itemCheckAt = 0;
+    uint32 _itemDiagnosticAt = 0;
+    ObjectGuid::LowType _itemCreatureSpawn = 0;
+    bool _itemWorking = false;
+    PendingQuestItem _pendingItem;
+    QuestItemPatrol _itemPatrol;
 };
 
 class NewRpgTravelFlightAction : public NewRpgBaseAction

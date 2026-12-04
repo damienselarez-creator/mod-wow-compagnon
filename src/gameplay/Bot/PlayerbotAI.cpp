@@ -55,6 +55,7 @@
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "Transport.h"
+#include "CompanionElevatorRoute.h"
 #include "Unit.h"
 #include "UpdateTime.h"
 #include "Vehicle.h"
@@ -279,6 +280,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     if (!bot->Unit::IsFalling())
         bot->SetFallInformation(0, bot->GetPositionZ());
 
+    UpdateCompanionElevator(this);
+
     UpdateCompanionFarming(this, elapsed);
     UpdateCompanionCombat(this);
     UpdateCompanionErrands(this, elapsed);
@@ -413,7 +416,9 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     else
         nextTransportCheck = 0;
 
-    if (!nextTransportCheck)
+    auto const* elevator = GetCompanionElevatorRoute(this);
+    if (!nextTransportCheck && (!elevator ||
+        (!elevator->OwnsTransport() && elevator->stage != CompanionElevatorRoute::Stage::Dock)))
     {
         nextTransportCheck = 1000;
         Transport* newTransport = bot->GetMap()->GetTransportForPos(bot->GetPhaseMask(), bot->GetPositionX(),

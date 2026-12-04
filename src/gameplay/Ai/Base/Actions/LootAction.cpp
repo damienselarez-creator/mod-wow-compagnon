@@ -16,9 +16,127 @@
 #include "ItemUsageValue.h"
 #include "LootObjectStack.h"
 #include "LootStrategyValue.h"
+#include "ObjectAccessor.h"
+#include "QuestCorpseLoot.h"
 #include "PlayerbotAIConfig.h"
+#include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
+#include "Timer.h"
+
+#include <algorithm>
+#include <optional>
+
+namespace
+{
+    class QuestCorpseLootExchange;
+    thread_local QuestCorpseLootExchange* currentExchange = nullptr;
+
+    class QuestCorpseLootExchange
+    {
+    public:
+        QuestCorpseLootExchange(WorldSession* session, ObjectGuid source) : Session(session), Source(source)
+        {
+            currentExchange = this;
+        }
+
+        ~QuestCorpseLootExchange()
+        {
+            if (Player* player = Session->GetPlayer(); player && player->GetLootGUID() == Source)
+                Session->DoLootRelease(Source);
+            currentExchange = nullptr;
+        }
+
+        QuestCorpseLootExchange(QuestCorpseLootExchange const&) = delete;
+        QuestCorpseLootExchange& operator=(QuestCorpseLootExchange const&) = delete;
+
+        WorldSession* const Session;
+        ObjectGuid const Source;
+        std::optional<WorldPacket> Response;
+    };
+
+    bool IsExchangeSource(WorldPacket const& packet)
+    {
+        return packet.size() >= sizeof(uint64) && packet.read<uint64>(0) == currentExchange->Source.GetRawValue();
+    }
+
+    class LootQuestCorpseOperation final : public PlayerbotOperation
+    {
+    public:
+        LootQuestCorpseOperation(ObjectGuid player, ObjectGuid corpse)
+            : _player(player), _corpse(corpse), _queuedAt(getMSTime()) {}
+
+        ObjectGuid GetBotGuid() const override { return _player; }
+        std::string GetName() const override { return "quest corpse loot"; }
+
+        bool Execute() override
+        {
+            Player* player = ObjectAccessor::FindPlayer(_player);
+            if (!player || !player->IsInWorld() || !player->IsAlive() || player->IsInCombat() ||
+                player->isMoving() || player->GetLootGUID() || GetMSTimeDiffToNow(_queuedAt) > 3000 || currentExchange)
+                return false;
+
+            PlayerbotAI* ai = GET_PLAYERBOT_AI(player);
+            WorldSession* session = player->GetSession();
+            Creature* creature = player->GetMap()->GetCreature(_corpse);
+            if (!ai || !ai->HasStrategy("loot", BOT_STATE_NON_COMBAT) || !session || session->IsLoggingOut() ||
+                (IsSelfBot(player) && session->IsSocketClosed()) ||
+                !creature || !creature->HasDynamicFlag(UNIT_DYNFLAG_LOOTABLE) ||
+                player->GetDistance(creature) > INTERACTION_DISTANCE - 2.0f || !player->isAllowedToLoot(creature))
+                return false;
+
+            uint32 const item = FindNeededQuestCorpseItem(player, creature);
+            if (!item)
+                return false;
+
+            QuestCorpseLootExchange exchange(session, _corpse);
+            WorldPacket request(CMSG_LOOT, 8);
+            request << _corpse;
+            LOG_INFO("playerbots.companion", "[QuestCorpseLoot] open.request bot={} corpse={} item={} internal=true",
+                player->GetName(), _corpse.ToString(), item);
+
+            // The thread-unsafe client handlers and the add-looter step finish in this world-thread operation.
+            // No client packet or map update can replace the source between validation and transferring its slots.
+            session->HandleLootOpcode(request);
+
+            return exchange.Response && StoreLootAction(ai).Execute(Event("loot response", *exchange.Response));
+        }
+
+    private:
+        ObjectGuid _player;
+        ObjectGuid _corpse;
+        uint32 _queuedAt;
+    };
+}
+
+bool CaptureQuestCorpseLootResponse(WorldSession* session, WorldPacket const& packet)
+{
+    if (!currentExchange || currentExchange->Session != session ||
+        packet.GetOpcode() != SMSG_LOOT_RESPONSE || !IsExchangeSource(packet))
+        return false;
+
+    if (!currentExchange->Response)
+        currentExchange->Response = packet;
+    return true;
+}
+
+bool IsInternalQuestCorpseLootPacket(WorldSession* session, WorldPacket const& packet)
+{
+    if (!currentExchange || currentExchange->Session != session)
+        return false;
+
+    switch (packet.GetOpcode())
+    {
+        case SMSG_LOOT_RESPONSE:
+        case SMSG_LOOT_RELEASE_RESPONSE:
+            return IsExchangeSource(packet);
+        case SMSG_LOOT_REMOVED:
+        case SMSG_LOOT_CLEAR_MONEY:
+            return session->GetPlayer()->GetLootGUID() == currentExchange->Source;
+        default:
+            return false;
+    }
+}
 
 bool LootAction::Execute(Event /*event*/)
 {
@@ -100,8 +218,24 @@ bool OpenLootAction::DoLoot(LootObject& lootObject)
         botAI->SetNextCheckDelay(sPlayerbotAIConfig.lootDelay); // Small delay to avoid animation issues
     }
 
-    if (creature && creature->HasFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_LOOTABLE))
+    if (creature && creature->HasDynamicFlag(UNIT_DYNFLAG_LOOTABLE))
     {
+        if (FindNeededQuestCorpseItem(bot, creature))
+        {
+            if (bot->GetLootGUID() || bot->IsInCombat())
+                return false;
+
+            botAI->SetNextCheckDelay(sPlayerbotAIConfig.lootDelay);
+            if (bot->isMoving())
+            {
+                bot->StopMoving();
+                return false;
+            }
+
+            return PlayerbotWorldThreadProcessor::instance().QueueOperation(
+                std::make_unique<LootQuestCorpseOperation>(bot->GetGUID(), lootObject.guid));
+        }
+
         WorldPacket* packet = new WorldPacket(CMSG_LOOT, 8);
         *packet << lootObject.guid;
         bot->GetSession()->QueuePacket(packet);
@@ -365,47 +499,92 @@ bool StoreLootAction::Execute(Event event)
     WorldPacket p(event.getPacket());  // (8+1+4+1+1+4+4+4+4+4+1)
     ObjectGuid guid;
     uint8 loot_type;
-    uint32 gold = 0;
-    uint8 items = 0;
-
     p.rpos(0);
-    p >> guid;       // 8 corpse guid
-    p >> loot_type;  // 1 loot type
+    p >> guid >> loot_type;
 
-    if (p.size() > 10)
+    uint32 const needed = guid.IsCreature() ? FindNeededQuestCorpseItem(bot, botAI->GetCreature(guid)) : 0;
+    if (loot_type == LOOT_NONE)
     {
-        p >> gold;   // 4 money on corpse
-        p >> items;  // 1 number of items on corpse
+        if (needed)
+        {
+            uint8 error;
+            p >> error;
+            LOG_INFO("playerbots.companion",
+                "[QuestCorpseLoot] open.denied bot={} corpse={} item={} error={}",
+                bot->GetName(), guid.ToString(), needed, error);
+        }
+        return false;
     }
 
-    bot->SetLootGUID(guid);
+    if (guid.IsCreature() && loot_type == LOOT_CORPSE && bot->GetLootGUID() != guid)
+    {
+        if (needed)
+            LOG_INFO("playerbots.companion", "[QuestCorpseLoot] open.stale bot={} corpse={} item={}",
+                bot->GetName(), guid.ToString(), needed);
+        return false;
+    }
+
+    WorldSession* session = bot->GetSession();
+    bool const internal = currentExchange && currentExchange->Session == session && currentExchange->Source == guid;
+    uint32 gold;
+    uint8 items;
+    p >> gold >> items;
+    if (!internal)
+        bot->SetLootGUID(guid);
 
     if (gold > 0)
     {
-        WorldPacket* packet = new WorldPacket(CMSG_LOOT_MONEY, 0);
-        bot->GetSession()->QueuePacket(packet);
-        // bot->GetSession()->HandleLootMoneyOpcode(packet);
+        WorldPacket packet(CMSG_LOOT_MONEY, 0);
+        if (internal)
+            session->HandleLootMoneyOpcode(packet);
+        else
+            session->QueuePacket(new WorldPacket(std::move(packet)));
     }
 
+    struct LootSlot
+    {
+        uint8 index;
+        uint32 itemId;
+        uint32 count;
+        uint8 type;
+        bool needed;
+    };
+    bool const isCreatureCorpse = guid.IsCreature() && loot_type == LOOT_CORPSE;
+    std::vector<LootSlot> slots;
+    slots.reserve(items);
     for (uint8 i = 0; i < items; ++i)
     {
-        uint32 itemid;
-        uint32 itemcount;
-        uint8 lootslot_type;
-        uint8 itemindex;
-
-        p >> itemindex;
-        p >> itemid;
-        p >> itemcount;
+        LootSlot slot{};
+        p >> slot.index >> slot.itemId >> slot.count;
         p.read_skip<uint32>();  // display id
         p.read_skip<uint32>();  // randomSuffix
         p.read_skip<uint32>();  // randomPropertyId
-        p >> lootslot_type;     // 0 = can get, 1 = look only, 2 = master get
+        p >> slot.type;
+        slot.needed = isCreatureCorpse && bot->HasQuestForItem(slot.itemId);
+        slots.push_back(slot);
+    }
 
-        if (lootslot_type != LOOT_SLOT_TYPE_ALLOW_LOOT && lootslot_type != LOOT_SLOT_TYPE_OWNER)
+    // Reserve inventory capacity for active quest objectives before taking optional loot.
+    std::stable_partition(slots.begin(), slots.end(), [](LootSlot const& slot) { return slot.needed; });
+
+    if (needed && std::none_of(slots.begin(), slots.end(),
+        [needed](LootSlot const& slot) { return slot.itemId == needed; }))
+        LOG_INFO("playerbots.companion", "[QuestCorpseLoot] open.missing bot={} corpse={} item={} slots={}",
+            bot->GetName(), guid.ToString(), needed, items);
+
+    for (LootSlot const& slot : slots)
+    {
+        uint32 const itemid = slot.itemId;
+        uint32 const itemcount = slot.count;
+        bool const canTake = slot.type == LOOT_SLOT_TYPE_ALLOW_LOOT || slot.type == LOOT_SLOT_TYPE_OWNER;
+        if (slot.needed)
+            LOG_INFO("playerbots.companion",
+                "[QuestCorpseLoot] open.confirmed bot={} corpse={} item={} count={} takeable={}",
+                bot->GetName(), guid.ToString(), itemid, itemcount, canTake);
+        if (!canTake)
             continue;
 
-        if (loot_type != LOOT_SKINNING && !IsCompanionGatherLoot(botAI, guid) &&
+        if (!slot.needed && loot_type != LOOT_SKINNING && !IsCompanionGatherLoot(botAI, guid) &&
             !IsLootAllowed(itemid, botAI))
             continue;
 
@@ -413,7 +592,18 @@ bool StoreLootAction::Execute(Event event)
         if (!proto)
             continue;
 
-        if (!IsRealPlayer(botAI->GetMaster()) && AI_VALUE(uint8, "bag space") > 80)
+        if (slot.needed)
+        {
+            ItemPosCountVec destinations;
+            InventoryResult const result = bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, destinations, itemid, itemcount);
+            if (result != EQUIP_ERR_OK)
+            {
+                LOG_INFO("playerbots.companion", "[QuestCorpseLoot] store.blocked bot={} corpse={} item={} error={}",
+                    bot->GetName(), guid.ToString(), itemid, uint32(result));
+                continue;
+            }
+        }
+        else if (!IsRealPlayer(botAI->GetMaster()) && AI_VALUE(uint8, "bag space") > 80)
         {
             uint32 maxStack = proto->GetMaxStackSize();
             if (maxStack == 1)
@@ -436,6 +626,19 @@ bool StoreLootAction::Execute(Event event)
                 continue;
         }
 
+        WorldPacket packet(CMSG_AUTOSTORE_LOOT_ITEM, 1);
+        packet << slot.index;
+        if (internal)
+        {
+            if (bot->GetLootGUID() != guid)
+                break;
+
+            uint32 const before = bot->GetItemCount(itemid);
+            session->HandleAutostoreLootItemOpcode(packet);
+            if (bot->GetItemCount(itemid) <= before)
+                continue;
+        }
+
         Player* master = botAI->GetMaster();
         if (sRandomPlayerbotMgr.IsRandomBot(bot) && master)
         {
@@ -449,10 +652,8 @@ bool StoreLootAction::Execute(Event event)
                         GuildTaskMgr::instance().CheckItemTask(itemid, itemcount, ref->GetSource(), bot);
         }
 
-        WorldPacket* packet = new WorldPacket(CMSG_AUTOSTORE_LOOT_ITEM, 1);
-        *packet << itemindex;
-        bot->GetSession()->QueuePacket(packet);
-        // bot->GetSession()->HandleAutostoreLootItemOpcode(packet);
+        if (!internal)
+            session->QueuePacket(new WorldPacket(std::move(packet)));
         botAI->SetNextCheckDelay(sPlayerbotAIConfig.lootDelay);
 
         if (proto->Quality > ITEM_QUALITY_NORMAL && !urand(0, 50) && botAI->HasStrategy("emote", BOT_STATE_NON_COMBAT) && sPlayerbotAIConfig.randomBotEmote)
@@ -467,11 +668,13 @@ bool StoreLootAction::Execute(Event event)
     AI_VALUE(LootObjectStack*, "available loot")->Remove(guid);
     FinishCompanionGather(botAI, guid);
 
-    // release loot
-    WorldPacket* packet = new WorldPacket(CMSG_LOOT_RELEASE, 8);
-    *packet << guid;
-    bot->GetSession()->QueuePacket(packet);
-    // bot->GetSession()->HandleLootReleaseOpcode(packet);
+    // The operation closes its own native window after the final slot.
+    if (!internal)
+    {
+        WorldPacket* packet = new WorldPacket(CMSG_LOOT_RELEASE, 8);
+        *packet << guid;
+        session->QueuePacket(packet);
+    }
     return true;
 }
 
@@ -500,27 +703,8 @@ bool StoreLootAction::IsLootAllowed(uint32 itemid, PlayerbotAI* botAI)
         return true;
     }
 
-    for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
-    {
-        uint32 entry = botAI->GetBot()->GetQuestSlotQuestId(slot);
-        Quest const* quest = sObjectMgr->GetQuestTemplate(entry);
-        if (!quest)
-            continue;
-
-        for (uint8 i = 0; i < 4; i++)
-        {
-            if (quest->RequiredItemId[i] == itemid)
-            {
-                // if (AI_VALUE2(uint32, "item count", proto->Name1) < quest->RequiredItemCount[i])
-                // {
-                //     if (botAI->GetMaster() && sPlayerbotAIConfig.syncQuestWithPlayer)
-                //         return false; //Quest is autocomplete for the bot so no item needed.
-                // }
-
-                return true;
-            }
-        }
-    }
+    if (botAI->GetBot()->HasQuestForItem(itemid))
+        return true;
 
     // if (proto->Bonding == BIND_QUEST_ITEM ||  //Still testing if it works ok without these lines.
     //     proto->Bonding == BIND_QUEST_ITEM1 || //Eventually this has to be removed.

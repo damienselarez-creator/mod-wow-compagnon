@@ -1,5 +1,6 @@
 #include "pbc_config.h"
 #include "pbc_quest_reactions.h"
+#include "pbc_quest_helpers.h"
 #include "pbc_character.h"
 #include "pbc_lore.h"
 #include "pbc_archetype.h"
@@ -26,6 +27,17 @@
 #include <unordered_set>
 
 using json = pbc_json;
+
+namespace
+{
+    std::vector<std::string> excludedQuestNarrationCharacters;
+}
+
+bool PBC_IsQuestNarrationExcluded(Player const& player)
+{
+    return std::ranges::find(excludedQuestNarrationCharacters, player.GetName())
+        != excludedQuestNarrationCharacters.end();
+}
 
 // Global variable definitions
 
@@ -475,6 +487,9 @@ void PBC_LoadConfig(bool /*isStartup*/)
 
     g_PBC_LocationChangeDebounceCycles = sConfigMgr->GetOption<uint32_t>("PBC.LocationChangeDebounceCycles", 5);
     g_PBC_CombatEndDebounceCycles      = sConfigMgr->GetOption<uint32_t>("PBC.CombatEndDebounceCycles", 5);
+
+    excludedQuestNarrationCharacters = SplitByComma(
+        sConfigMgr->GetOption<std::string>("PBC.QuestNarrationExcludedCharacters", ""));
 
     std::string blacklistStr = sConfigMgr->GetOption<std::string>("PBC.Blacklist", "");
     g_PBC_Blacklist = SplitByComma(blacklistStr);

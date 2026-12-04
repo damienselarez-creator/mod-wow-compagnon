@@ -345,7 +345,7 @@ bool PBC_IsQuestValidForEvent(Quest const* quest)
 bool PBC_QuestEventGuard(Player* player)
 {
     if (!g_PBC_Enable) return false;
-    if (!PBC_PTR_VALID(player)) return false;
+    if (!PBC_PTR_VALID(player) || PBC_IsQuestNarrationExcluded(*player)) return false;
 
     Group* grp = player->GetGroup();
     WorldSession* sess = player->GetSession();
