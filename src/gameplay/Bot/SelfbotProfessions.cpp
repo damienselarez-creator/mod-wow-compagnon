@@ -3,7 +3,7 @@
 #include "SelfbotProfessions.h"
 
 #include "EventMap.h"
-#include "GameEventCreatureSpawn.h"
+#include "CompanionEventCreatureSpawn.h"
 #include "LootObjectStack.h"
 #include "MotionMaster.h"
 #include "NewRpgBaseAction.h"
@@ -470,12 +470,14 @@ namespace
                     continue;
                 auto const& data = *stored;
                 if (!Near(data.mapid, data.posX, data.posY, data.posZ) || !(data.phaseMask & bot->GetPhaseMask()) ||
-                    data.poolId || IsGameEventCreatureSpawn(spawn))
+                    data.poolId)
                     continue;
                 auto const* creature = sObjectMgr->GetCreatureTemplate(data.id);
                 auto const* trainer = sObjectMgr->GetTrainer(data.id);
                 if (!creature || !trainer || !((data.npcflag ? data.npcflag : creature->npcflag) & UNIT_NPC_FLAG_TRAINER) ||
                     !FriendlyTemplate(bot, creature) || !trainer->IsTrainerValidForPlayer(bot))
+                    continue;
+                if (IsCompanionEventCreatureSpawn(spawn))
                     continue;
                 bool const classTrainer = trainer->GetTrainerType() == Trainer::Type::Class;
                 if (!classTrainer && trainer->GetTrainerType() != Trainer::Type::Tradeskill)

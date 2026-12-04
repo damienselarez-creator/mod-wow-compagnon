@@ -4,7 +4,7 @@
 #include "Bag.h"
 #include "Chat.h"
 #include "EventMap.h"
-#include "GameEventCreatureSpawn.h"
+#include "CompanionEventCreatureSpawn.h"
 #include "InventoryPolicy.h"
 #include "ItemPackets.h"
 #include "ItemUsageValue.h"
@@ -597,12 +597,14 @@ namespace
             {
                 auto const& data = pair.second;
                 if (data.mapid != bot->GetMapId() || !(data.phaseMask & bot->GetPhaseMask()) ||
-                    data.poolId || IsGameEventCreatureSpawn(pair.first) || state.rejected.count(uint32(pair.first)))
+                    data.poolId || state.rejected.count(uint32(pair.first)))
                     continue;
                 auto const* proto = sObjectMgr->GetCreatureTemplate(data.id);
                 NPCFlags flag = state.binding ? UNIT_NPC_FLAG_INNKEEPER :
                     state.selling ? UNIT_NPC_FLAG_VENDOR : UNIT_NPC_FLAG_REPAIR;
                 if (!proto || !((data.npcflag ? data.npcflag : proto->npcflag) & flag))
+                    continue;
+                if (IsCompanionEventCreatureSpawn(pair.first))
                     continue;
                 auto const* faction = sFactionTemplateStore.LookupEntry(proto->faction);
                 if (!faction || bot->GetFactionTemplateEntry()->IsHostileTo(*faction))
