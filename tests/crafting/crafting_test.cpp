@@ -14,6 +14,7 @@
 #include "CompanionProfessions.h"
 #include "CompanionGoalPolicy.h"
 #include "ProfessionPlan.h"
+#include "PlayerbotCooldowns.h"
 #include "CompanionFarmProjectPolicy.h"
 
 using uint8 = uint8_t;

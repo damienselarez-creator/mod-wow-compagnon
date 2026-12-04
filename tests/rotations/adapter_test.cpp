@@ -1,4 +1,5 @@
 #include "CompanionRotationPolicy.h"
+#include "PlayerbotCooldowns.h"
 #include <any>
 #include <cassert>
 #include <map>
